@@ -58,8 +58,6 @@ jobs:
           test "$(git cat-file -t "${TAG_OBJECT}")" = "tag"
           test "$(git rev-parse HEAD)" = "${TAG_COMMIT}"
           test -s ".changelogs/${TAG}.md"
-          echo "TAG_OBJECT=${TAG_OBJECT}" >> "${GITHUB_ENV}"
-          echo "TAG_COMMIT=${TAG_COMMIT}" >> "${GITHUB_ENV}"
 
       - name: Verify
         uses: ./.github/actions/verify
@@ -68,38 +66,22 @@ jobs:
         with:
           version: ${{ inputs.tag }}
 
-      - name: 生成发布说明（changelog + 验证证据）
+      - name: 检出本次工作流的静态发布说明
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-notes
+          sparse-checkout: .changelogs
+          persist-credentials: false
+
+      # 发布正文使用静态 changelog，按条目记录更新与升级说明；构建证据留在 Actions。
+      - name: 读取静态发布说明
         shell: bash
         run: |
-          python3 <<'PY'
-          import hashlib
-          import os
-          from pathlib import Path
-
-          tag = os.environ["TAG"]
-          changelog = Path(f".changelogs/{tag}.md")
-          jars = sorted(Path("build/libs").glob("*.jar"))
-          if not jars:
-              raise SystemExit("no jars in build/libs")
-
-          evidence = [
-              "",
-              "---",
-              "",
-              "## 验证证据（由发布 workflow 自动生成）",
-              "",
-              f"- 发布提交：`{os.environ['TAG_COMMIT']}`（tag `{tag}`，tag 对象 `{os.environ['TAG_OBJECT']}`）",
-              f"- 发布 run：{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}",
-              "- 构建验证：setupCIWorkspace / test / check / build 全部通过（仓库内 `.github/actions/verify`，与分支 CI 同一份定义）",
-              "- 资产：",
-          ]
-          for path in jars:
-              data = path.read_bytes()
-              evidence.append(f"  - `{path.name}`：{len(data)} bytes，sha256 `{hashlib.sha256(data).hexdigest()}`")
-          notes = changelog.read_text(encoding="utf-8").rstrip() + "\n" + "\n".join(evidence) + "\n"
-          Path("release-notes.md").write_text(notes, encoding="utf-8")
-          print(f"release notes = changelog + 验证证据（{len(jars)} 个资产）")
-          PY
+          set -euo pipefail
+          test -s ".release-notes/.changelogs/${TAG}.md"
+          compgen -G 'build/libs/*.jar' > /dev/null
+          cp ".release-notes/.changelogs/${TAG}.md" release-notes.md
 
       - name: 创建或更新 Release
         shell: bash
