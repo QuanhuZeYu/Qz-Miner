@@ -38,9 +38,15 @@ public final class ChainHarvestRules {
         return new HarvestEvaluator() {
             @Override
             public HarvestEvaluation evaluate(EntityPlayer player, ChainTarget target, boolean diagnosticTracking) {
-                return evaluateFrozenPlanningHarvest(player, target, diagnosticTracking, capabilitySnapshot);
+                return evaluateFrozenPlanningHarvest(player, target, diagnosticTracking, capabilitySnapshot, null);
             }
         };
+    }
+
+    static HarvestEvaluator planningEvaluator(final PlanningToolCapabilitySnapshot capabilities, final RuleReadContext reads) {
+        return (player, target, tracking) -> capabilities == null
+                ? evaluatePlanningAdmission(player, target, reads)
+                : evaluateFrozenPlanningHarvest(player, target, tracking, capabilities, reads);
     }
 
     /**
@@ -119,12 +125,17 @@ public final class ChainHarvestRules {
 
     /** 规划 worker 只读取世界/几何安全事实，工具能力全部推迟到主线程逐目标执行。 */
     private static HarvestEvaluation evaluatePlanningAdmission(EntityPlayer player, ChainTarget target) {
+        return evaluatePlanningAdmission(player, target, null);
+    }
+
+    private static HarvestEvaluation evaluatePlanningAdmission(EntityPlayer player, ChainTarget target, RuleReadContext reads) {
         if (player == null || target == null || player.worldObj == null) {
             return new HarvestEvaluation(false, null, -1, "planning-tool-not-read", "planning-deferred",
                     "planning-deferred", "invalid-input");
         }
 
-        Block block = player.worldObj.getBlock(target.getX(), target.getY(), target.getZ());
+        RuleReadContext.BlockRead read = (reads == null ? RuleReadContext.live(player.worldObj) : reads).read(target);
+        Block block = read.block();
         boolean validWorldTarget = block != null && block != Blocks.air && block != Blocks.bedrock
                 && !block.getMaterial().isLiquid();
         if (!validWorldTarget) {
@@ -136,7 +147,7 @@ public final class ChainHarvestRules {
                     "planning-deferred", "standing-on-target");
         }
 
-        int meta = player.worldObj.getBlockMetadata(target.getX(), target.getY(), target.getZ());
+        int meta = read.metadata();
         return new HarvestEvaluation(true, block, meta, "planning-tool-not-read", "planning-deferred",
                 "planning-deferred", "accepted");
     }
@@ -181,12 +192,13 @@ public final class ChainHarvestRules {
 
     /** CHAIN worker 只读目标世界视图，并以 PlanStarted 冻结能力集合完成 admission。 */
     private static HarvestEvaluation evaluateFrozenPlanningHarvest(EntityPlayer player, ChainTarget target,
-            boolean diagnosticTracking, PlanningToolCapabilitySnapshot capabilitySnapshot) {
+            boolean diagnosticTracking, PlanningToolCapabilitySnapshot capabilitySnapshot, RuleReadContext reads) {
         if (player == null || target == null || player.worldObj == null) {
             return new HarvestEvaluation(false, null, -1, "frozen-capabilities", "planning-frozen",
                     "not-run", "invalid-input");
         }
-        Block block = player.worldObj.getBlock(target.getX(), target.getY(), target.getZ());
+        RuleReadContext.BlockRead read = (reads == null ? RuleReadContext.live(player.worldObj) : reads).read(target);
+        Block block = read.block();
         if (block == null || block == Blocks.air || block == Blocks.bedrock || block.getMaterial().isLiquid()) {
             return new HarvestEvaluation(false, block, -1, "frozen-capabilities", "planning-frozen",
                     "not-run", "world-view");
@@ -195,7 +207,7 @@ public final class ChainHarvestRules {
             return new HarvestEvaluation(false, block, -1, "frozen-capabilities", "planning-frozen",
                     "not-run", "standing-on-target");
         }
-        int meta = player.worldObj.getBlockMetadata(target.getX(), target.getY(), target.getZ());
+        int meta = read.metadata();
         PlanningToolCapabilitySnapshot.MatchKind match = capabilitySnapshot.select(block, meta);
         boolean accepted = match != PlanningToolCapabilitySnapshot.MatchKind.NONE;
         String summary = diagnosticTracking ? "frozen-match=" + match : "frozen-capabilities";

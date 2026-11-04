@@ -23,6 +23,11 @@ import club.heiqi.qz_miner.ClientProxy;
 import club.heiqi.qz_miner.chain.client.projection.ClientPhaseProjection;
 import club.heiqi.qz_miner.parallel.ParallelTaskResult;
 import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
+import club.heiqi.qz_miner.parallel.ParallelTickControl;
+import club.heiqi.qz_miner.parallel.ParallelTickTask;
+import club.heiqi.qz_miner.parallel.ParallelTickStage;
+import club.heiqi.qz_miner.parallel.TickTimeBudget;
+import club.heiqi.qz_miner.chain.planner.RuleReadContext;
 import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
 import cpw.mods.fml.common.FMLCommonHandler;
@@ -46,6 +51,7 @@ public class ChainPreviewController {
     private final RemotePreviewRequest remotePreviewRequest = new RemotePreviewRequest();
     private volatile ChainTarget currentTarget;
     private ParallelTickSubscription previewTaskSubscription;
+    private RuleReadContext previewReads;
     private int specialPreviewRequestId;
     private int remotePreviewMaxTargets;
     private BlockSeedSnapshot previewSeedSnapshot;
@@ -120,6 +126,12 @@ public class ChainPreviewController {
         if (!MyMod.chainStateService.getClientState().isChainKeyPressed()) {
             stopPreview();
             return;
+        }
+
+        if (previewReads != null && MyMod.parallelTickExecutor != null) {
+            TickTimeBudget budget = MyMod.parallelTickExecutor.currentTimeBudget(
+                    ParallelTickStage.CLIENT_POST);
+            if (budget != null) previewReads.prepare(budget::hasTimeLeft);
         }
 
         if (checkRemotePreviewTimeout(System.nanoTime())) {
@@ -288,12 +300,14 @@ public class ChainPreviewController {
             return;
         }
         final ChainSearchContext searchContext = runtime.getSearchContext();
+        previewReads = searchContext.getRuleReads();
         final BudgetedChainTraverser traverser = runtime.getTraverser();
         final ChainBlockMatcher blockMatcher = runtime.getMatcher();
         final int frozenConcreteFace = previewConcreteFace;
 
-        if (shouldProjectOriginBeforeTraversal(selectedSubMode) && blockMatcher.matches(player, target)) {
+        if (shouldProjectOriginBeforeTraversal(selectedSubMode) && runtime.getMainMatcher().matches(player, target)) {
             if (!previewState.addPreviewTarget(generation, target)) {
+                searchContext.getRuleReads().close();
                 return;
             }
             searchContext.incrementConfirmedCount();
@@ -301,6 +315,7 @@ public class ChainPreviewController {
                 previewState.reportTruncation(
                     generation, limitReason, 0, searchContext.getConfirmedCount());
                 previewState.setCompleted(generation, true);
+                searchContext.getRuleReads().close();
                 return;
             }
         }
@@ -309,30 +324,32 @@ public class ChainPreviewController {
         try {
             previewTaskSubscription = MyMod.ensureParallelTickExecutor().registerClientPre(
                 "chain-preview-" + target.getX() + "-" + target.getY() + "-" + target.getZ(),
-                control -> {
-                    if (control.isCancelRequested() || !isPreviewStillValid(
-                            generation, target, frozenConcreteFace, selectedMode, selectedSubMode)) {
-                        return ParallelTaskResult.TERMINATED;
-                    }
+                new ParallelTickTask() {
+                    @Override public ParallelTaskResult run(ParallelTickControl control) {
+                        try {
+                        if (control.isCancelRequested() || !isPreviewStillValid(
+                                generation, target, frozenConcreteFace, selectedMode, selectedSubMode)) {
+                            return ParallelTaskResult.TERMINATED;
+                        }
 
-                    if (control.shouldYield()) {
-                        return ParallelTaskResult.YIELDED;
-                    }
+                        if (control.shouldYield()) {
+                            return ParallelTaskResult.YIELDED;
+                        }
 
-                    TraversalStepResult traversalResult = ChainTraversalSupport.step(
-                        traverser,
-                        searchContext,
-                        control,
-                        matchedTarget -> !control.isCancelRequested()
-                            && isPreviewStillValid(
-                                generation, target, frozenConcreteFace, selectedMode, selectedSubMode)
-                            && blockMatcher.matches(player, matchedTarget),
-                        matchedTarget -> {
-                            if (!control.isCancelRequested()
-                                    && isPreviewStillValid(
-                                        generation, target, frozenConcreteFace, selectedMode, selectedSubMode)) {
-                                previewState.addPreviewTarget(generation, matchedTarget);
-                            }
+                        TraversalStepResult traversalResult = ChainTraversalSupport.step(
+                            traverser,
+                            searchContext,
+                            control,
+                            matchedTarget -> !control.isCancelRequested()
+                                && isPreviewStillValid(
+                                    generation, target, frozenConcreteFace, selectedMode, selectedSubMode)
+                                && blockMatcher.matches(player, matchedTarget),
+                            matchedTarget -> {
+                                if (!control.isCancelRequested()
+                                        && isPreviewStillValid(
+                                            generation, target, frozenConcreteFace, selectedMode, selectedSubMode)) {
+                                    previewState.addPreviewTarget(generation, matchedTarget);
+                                }
                         });
                     if (traversalResult == TraversalStepResult.TERMINATED) {
                         return ParallelTaskResult.TERMINATED;
@@ -353,6 +370,7 @@ public class ChainPreviewController {
                                 generation, limitReason, 0, searchContext.getConfirmedCount());
                         }
                         previewState.setCompleted(generation, true);
+                        searchContext.getRuleReads().close();
                     }
 
                     if (shouldContinue && control.shouldYield()) {
@@ -360,6 +378,12 @@ public class ChainPreviewController {
                     }
 
                     return ChainTraversalSupport.toParallelTaskResult(traversalResult);
+                    } catch (RuntimeException | LinkageError failure) {
+                        searchContext.getRuleReads().close();
+                        throw failure;
+                    }
+                }
+                @Override public void cleanupAfterTermination() { searchContext.getRuleReads().close(); }
                 });
         } catch (RuntimeException failure) {
             if (previewState.getGeneration() == generation) {
@@ -605,7 +629,11 @@ public class ChainPreviewController {
         if (previewTaskSubscription != null) {
             previewTaskSubscription.unregister();
             previewTaskSubscription = null;
+        } else if (previewReads != null) {
+            // 尚未注册 worker 的提前返回仍由主线程释放；已注册任务沿终止清理钩子释放。
+            previewReads.close();
         }
+        previewReads = null;
 
         if (previewState.isActive() || currentTarget != null) {
             MyMod.LOG.debug("[ChainPreview] Stopped preview");

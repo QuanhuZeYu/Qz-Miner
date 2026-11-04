@@ -82,8 +82,11 @@ public final class ChainPlanningRuntimeFactory {
             effectiveMaxBlocks,
             session.getTraversalTargets(), session.getRequest().getModeExtension());
 
-        return createRuntime(player, session, searchContext, session.getRequest().getMode(), diagnostics,
+        searchContext.setRuleReads(new LoadedPlanningWorldView(world, session, searchContext));
+        ChainPlanningRuntime runtime = createRuntime(player, session, searchContext, session.getRequest().getMode(), diagnostics,
                 capabilitySnapshot);
+        if (runtime == null) searchContext.getRuleReads().close();
+        return runtime;
     }
 
     public static ChainPlanningRuntime createForPreview(
@@ -106,8 +109,27 @@ public final class ChainPlanningRuntimeFactory {
             new ConcurrentLinkedQueue<ChainTarget>(), session.getRequest().getModeExtension());
 
         PlanningToolCapabilitySnapshot capabilitySnapshot = captureToolCapabilitiesForMode(player, session);
-        return createRuntime(player, session, searchContext, session.getRequest().getMode(), null,
+        ChainBlockMatcher mainMatcher = createMainPreviewMatcher(player, session, searchContext, capabilitySnapshot);
+        if (mainMatcher == null) return null;
+        searchContext.setRuleReads(new LoadedPlanningWorldView(world, session, searchContext));
+        ChainPlanningRuntime runtime = createRuntime(player, session, searchContext, session.getRequest().getMode(), null,
                 capabilitySnapshot);
+        if (runtime == null) { searchContext.getRuleReads().close(); return null; }
+        return new ChainPlanningRuntime(searchContext, runtime.getResolverContext(), runtime.getCandidateFilter(),
+                runtime.getTraverser(), runtime.getMatcher(), mainMatcher);
+    }
+
+    /** 预览 origin 在启动主线程保持即时判定；worker 使用另行绑定的任务视图。 */
+    private static ChainBlockMatcher createMainPreviewMatcher(EntityPlayer player, ChainSession session,
+            ChainSearchContext searchContext, PlanningToolCapabilitySnapshot capabilitySnapshot) {
+        ChainMode mode = session.getRequest().getMode();
+        ChainModeDefinition definition = ChainModeRegistry.getDefinition(mode);
+        if (definition == null) return null;
+        ChainBlockMatcher matcher = definition.createMatcher(new ChainResolverContext(player, session, searchContext));
+        ChainHarvestRules.HarvestEvaluator evaluator = selectPlanningEvaluator(mode, capabilitySnapshot);
+        if (matcher == null || evaluator == null) return null;
+        return decorateModeExtensionMatcher(searchContext, bindMatcherPlanning(matcher, evaluator, null),
+                null, evaluator, RuleReadContext.live(searchContext.getWorld()));
     }
 
     private static ChainPlanningRuntime createRuntime(
@@ -126,6 +148,7 @@ public final class ChainPlanningRuntimeFactory {
 
         BudgetedChainTraverser traverser = definition.createTraverser(resolverContext);
         ChainBlockMatcher matcher = definition.createMatcher(resolverContext);
+        if (matcher != null) matcher = matcher.withRuleReads(searchContext.getRuleReads());
         if (candidateFilter == null || traverser == null || matcher == null) {
             return null;
         }
@@ -134,6 +157,8 @@ public final class ChainPlanningRuntimeFactory {
         if (planningEvaluator == null) {
             return null;
         }
+        planningEvaluator = ChainHarvestRules.planningEvaluator(
+                usesFrozenToolCapabilities(mode) ? capabilitySnapshot : null, searchContext.getRuleReads());
         DiagnosticAssembly diagnosticAssembly = assembleDiagnosticRuntime(
                 searchContext, candidateFilter, matcher, diagnostics, planningEvaluator);
         candidateFilter = diagnosticAssembly.getCandidateFilter();
@@ -232,16 +257,22 @@ public final class ChainPlanningRuntimeFactory {
     private static ChainBlockMatcher decorateModeExtensionMatcher(final ChainSearchContext searchContext,
             ChainBlockMatcher matcher, final PlanningDiagnostics diagnostics,
             final ChainHarvestRules.HarvestEvaluator planningEvaluator) {
+        return decorateModeExtensionMatcher(searchContext, matcher, diagnostics, planningEvaluator, searchContext.getRuleReads());
+    }
+
+    private static ChainBlockMatcher decorateModeExtensionMatcher(final ChainSearchContext searchContext,
+            ChainBlockMatcher matcher, final PlanningDiagnostics diagnostics,
+            final ChainHarvestRules.HarvestEvaluator planningEvaluator, final RuleReadContext reads) {
         final ChainSubMode subMode = searchContext.getSubMode();
         final FrozenModePredicate extension = searchContext.getFrozenModePredicate();
         if (extension == null || extension.snapshot().isEmpty() || !isHarvestSubMode(subMode)) {
-            return ModeExtensionMatcherDecorator.decorateMatcher(subMode, matcher, extension);
+            return ModeExtensionMatcherDecorator.decorateMatcher(subMode, matcher, extension, reads);
         }
         final ChainHarvestRules.HarvestEvaluator evaluator = planningEvaluator == null
                 ? ChainHarvestRules.DEFAULT_EVALUATOR : planningEvaluator;
         return ModeExtensionMatcherDecorator.decorateMatcher(subMode, matcher,
                 (currentPlayer, target) -> currentPlayer != null
-                        && extension.matches(currentPlayer.worldObj, target),
+                        && extension.matchesRead(reads, target),
                 (currentPlayer, target) -> {
                     ChainHarvestRules.HarvestEvaluation evaluation = evaluator.evaluate(currentPlayer, target,
                             diagnostics != null && diagnostics.isTracking(target));
@@ -308,7 +339,8 @@ public final class ChainPlanningRuntimeFactory {
                 return false;
             }
 
-            Block block = context.getWorld().getBlock(target.getX(), target.getY(), target.getZ());
+            RuleReadContext.BlockRead read = context.getRuleReads().read(target);
+            Block block = read.block();
             if (diagnostics != null) {
                 diagnostics.captureCandidateBlock(target, block, -1);
             }
@@ -318,26 +350,24 @@ public final class ChainPlanningRuntimeFactory {
 
             ChainSubMode subMode = context.getSubMode();
             if (subMode == ChainSubMode.INTERACT_CROP) {
-                TileEntity tileEntity = context.getWorld().getTileEntity(target.getX(), target.getY(), target.getZ());
-                return ChainCropRules.isCropBlock(block, tileEntity);
+                return read.isCrop();
             }
 
             if (subMode != null && subMode.requiresOreMatch()) {
-                TileEntity tileEntity = context.getWorld().getTileEntity(target.getX(), target.getY(), target.getZ());
-                return ChainOreRules.isOreBlock(block, tileEntity);
+                return read.isOre();
             }
 
             if (subMode != null && subMode.requiresLogMatch()) {
-                int meta = context.getWorld().getBlockMetadata(target.getX(), target.getY(), target.getZ());
+                int meta = read.metadata();
                 if (diagnostics != null) {
                     diagnostics.captureCandidateBlock(target, block, meta);
                 }
-                return ChainLogRules.isLogBlock(context.getWorld(), target.getX(), target.getY(), target.getZ(), block, meta);
+                return read.isLog();
             }
 
             if (subMode != null && subMode.requiresSameBlockMatch()) {
-                return ChainBlockIdentity.matches(
-                    context.getWorld(),
+                return ChainBlockIdentity.matchesRead(
+                    read,
                     context.getSampleBlock(),
                     context.getSampleMeta(),
                     context.getSampleTileIdentity(),
@@ -348,8 +378,8 @@ public final class ChainPlanningRuntimeFactory {
             return true;
         };
         final ChainCandidateFilter base = ChainSubModeRegistry.createCandidateFilter(context, fallback);
-        final ChainCandidateFilter decorated = ModeExtensionMatcherDecorator.decorateCandidateFilter(
-            context.getSubMode(), base, context.getFrozenModePredicate(), context.getWorld());
+        final ChainCandidateFilter decorated = ModeExtensionMatcherDecorator.decorateCandidateFilterRead(
+            context.getSubMode(), base, context.getFrozenModePredicate(), context.getRuleReads());
         return decorated;
     }
 

@@ -34,11 +34,20 @@ public class SameBlockMatcher implements ChainBlockMatcher {
     }
 
     @Override
+    public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
+        return (player, target) -> matches(player, target, reads);
+    }
+
+    @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
+        return matches(player, target, RuleReadContext.live(player == null ? null : player.worldObj));
+    }
+
+    private boolean matches(EntityPlayer player, ChainTarget target, RuleReadContext reads) {
         if (player == null || target == null) {
             return false;
         }
 
-        return ChainBlockIdentity.matches(player.worldObj, sampleBlock, sampleMeta, sampleTileIdentity, target);
+        return ChainBlockIdentity.matchesRead(reads.read(target), sampleBlock, sampleMeta, sampleTileIdentity, target);
     }
 }

@@ -20,6 +20,9 @@ final class PlanningCandidateGate {
             return beforeRead;
         }
 
+        if (blockReader != null && !blockReader.isReady(target)) {
+            return control.isCancelRequested() ? CommitResult.TERMINATED : CommitResult.YIELDED;
+        }
         boolean observedAir = blockReader != null && blockReader.isOriginalAir(target);
         if (control == null || control.isCancelRequested()) {
             return CommitResult.TERMINATED;
@@ -88,6 +91,7 @@ final class PlanningCandidateGate {
     /** 候选坐标的方块读取边界。 */
     @FunctionalInterface
     interface CandidateBlockReader {
+        default boolean isReady(ChainTarget target) { return true; }
         /** @return 读取当前坐标后，方块身份是否精确等于 {@code Blocks.air} */
         boolean isOriginalAir(ChainTarget target);
     }

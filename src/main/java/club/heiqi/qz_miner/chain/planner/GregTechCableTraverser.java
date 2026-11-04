@@ -7,7 +7,6 @@ import club.heiqi.qz_miner.chain.executor.GregTechCableSessionState;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
-import net.minecraft.tileentity.TileEntity;
 import net.minecraftforge.common.util.ForgeDirection;
 
 /** 按 GT 真实连接关系规划；完整预检与普通 CHAIN 的目标上限短路分开。 */
@@ -172,8 +171,7 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
         if (session == null || current == null) {
             return;
         }
-        TileEntity tile = context.getWorld().getTileEntity(current.getX(), current.getY(), current.getZ());
-        List<ForgeDirection> sides = CompatAdapters.cable().captureConnectedSides(tile);
+        List<ForgeDirection> sides = context.getRuleReads().read(current).reconnectSides();
         if (!sides.isEmpty()) {
             GregTechCableSessionState.rememberReconnectSides(session, current, sides);
         }
@@ -220,9 +218,7 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
             if (context.getWorld() == null || center == null) {
                 return Collections.emptyList();
             }
-            TileEntity tile = context.getWorld().getTileEntity(center.getX(), center.getY(), center.getZ());
-            return CompatAdapters.cable().isCable(tile)
-                    ? CompatAdapters.cable().getConnectedSides(tile) : Collections.emptyList();
+            return context.getRuleReads().read(center).connectedSides();
         }
     }
 

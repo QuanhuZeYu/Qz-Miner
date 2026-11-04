@@ -9,7 +9,6 @@ import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
 import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import net.minecraft.block.Block;
-import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
 
@@ -41,10 +40,20 @@ public class ChainSearchContext {
     private final PlanningCandidateGate planningCandidateGate;
     private final PlanningCandidateGate.CandidateBlockReader planningCandidateBlockReader;
     private ChainCandidateFilter candidateFilter;
+    private RuleReadContext ruleReads;
     private int confirmedCount;
     private int scanDepth;
     private boolean targetLimitExceeded;
     private long progressRevision;
+    private long observedPreparationRevision;
+
+    boolean observePreparationProgress() {
+        long revision = ruleReads.preparationRevision();
+        if (revision == observedPreparationRevision) return false;
+        observedPreparationRevision = revision;
+        recordDurableProgress();
+        return true;
+    }
 
     public ChainSearchContext(
         World world,
@@ -103,11 +112,17 @@ public class ChainSearchContext {
         this.nextFrontier = nextFrontier;
         this.visited = visited;
         this.planningCandidateGate = new PlanningCandidateGate();
+        this.ruleReads = RuleReadContext.live(world);
         this.planningCandidateBlockReader = planningCandidateBlockReader == null
-                ? target -> world != null && target != null
-                        && world.getBlock(target.getX(), target.getY(), target.getZ()) == Blocks.air
-                : planningCandidateBlockReader;
+                ? new PlanningCandidateGate.CandidateBlockReader() {
+                    @Override public boolean isReady(ChainTarget target) { return ruleReads.isReady(target); }
+                    @Override public boolean isOriginalAir(ChainTarget target) { return ruleReads.read(target).isOriginalAir(); }
+                } : planningCandidateBlockReader;
     }
+
+    public RuleReadContext getRuleReads() { return ruleReads; }
+
+    void setRuleReads(RuleReadContext reads) { this.ruleReads = reads; }
 
     public World getWorld() {
         return world;

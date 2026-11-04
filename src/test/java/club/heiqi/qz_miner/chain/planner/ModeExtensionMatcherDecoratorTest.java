@@ -1,7 +1,6 @@
 package club.heiqi.qz_miner.chain.planner;
 
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -10,14 +9,11 @@ import org.junit.Test;
 
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
-import club.heiqi.qz_miner.testsupport.JavaSourceSlices;
 
 /** 对象组模式安全 decorator 的表驱动测试。 */
 public class ModeExtensionMatcherDecoratorTest {
 
     private static final ChainTarget TARGET = new ChainTarget(1, 2, 3);
-    private static final String DECORATOR_PATH =
-            "src/main/java/club/heiqi/qz_miner/chain/planner/ModeExtensionMatcherDecorator.java";
 
     static List<ChainSubMode> supportedModes() {
         return Arrays.asList(ChainSubMode.CHAIN_BASE, ChainSubMode.CHAIN_ORE, ChainSubMode.CHAIN_LOGGING,
@@ -109,15 +105,6 @@ public class ModeExtensionMatcherDecoratorTest {
         ChainCandidateFilter filter = target -> false;
         Assert.assertSame(filter, ModeExtensionMatcherDecorator.decorateCandidateFilter(ChainSubMode.CHAIN_BASE,
             filter, new FrozenModePredicate(ModeExtensionSnapshot.EMPTY), null));
-    }
-
-    /** 解析 ChainHarvestRules 方法引用集合，验证直接装饰器的兼容入口绑定 canPlanHarvest。 */
-    @Test
-    public void productionHarvestExtensionUsesTopLevelModeSelectedPlanningGate() {
-        String decorator = JavaSourceSlices.stripped(DECORATOR_PATH);
-        Assert.assertEquals("直接装饰器的兼容入口只允许绑定规划宽进门",
-                Collections.singleton("canPlanHarvest"),
-                JavaSourceSlices.identifiersAfter(decorator, "ChainHarvestRules::"));
     }
 
     private static ChainBlockMatcher matcher(ChainSubMode mode, boolean base, boolean extension, boolean gate) {

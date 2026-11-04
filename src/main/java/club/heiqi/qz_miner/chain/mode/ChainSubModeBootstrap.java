@@ -220,9 +220,7 @@ public final class ChainSubModeBootstrap {
                 return false;
             }
 
-            Block block = context.getWorld().getBlock(target.getX(), target.getY(), target.getZ());
-            TileEntity tileEntity = context.getWorld().getTileEntity(target.getX(), target.getY(), target.getZ());
-            return ChainOreRules.isOreBlock(block, tileEntity);
+            return context.getRuleReads().read(target).isOre();
         };
     }
 
@@ -232,9 +230,7 @@ public final class ChainSubModeBootstrap {
                 return false;
             }
 
-            Block block = context.getWorld().getBlock(target.getX(), target.getY(), target.getZ());
-            int meta = context.getWorld().getBlockMetadata(target.getX(), target.getY(), target.getZ());
-            return ChainLogRules.isLogBlock(context.getWorld(), target.getX(), target.getY(), target.getZ(), block, meta);
+            return context.getRuleReads().read(target).isLog();
         };
     }
 
@@ -271,17 +267,7 @@ public final class ChainSubModeBootstrap {
                     return false;
                 }
                 try {
-                    Block block = context.getWorld().getBlock(target.getX(), target.getY(), target.getZ());
-                    int metadata = context.getWorld().getBlockMetadata(
-                        target.getX(), target.getY(), target.getZ());
-                    return ChainLiquidRules.matchesSource(
-                        seedFluidIdentity,
-                        context.getWorld(),
-                        target.getX(),
-                        target.getY(),
-                        target.getZ(),
-                        block,
-                        metadata);
+                    return context.getRuleReads().read(target).matchesLiquidSource(seedFluidIdentity);
                 } catch (RuntimeException | LinkageError failure) {
                     return false;
                 }
@@ -295,10 +281,7 @@ public final class ChainSubModeBootstrap {
                 return false;
             }
             try {
-                Block block = context.getWorld().getBlock(target.getX(), target.getY(), target.getZ());
-                TileEntity tileEntity = context.getWorld().getTileEntity(
-                    target.getX(), target.getY(), target.getZ());
-                return ChainCropRules.isCropBlock(block, tileEntity);
+                return context.getRuleReads().read(target).isCrop();
             } catch (RuntimeException | LinkageError failure) {
                 return false;
             }
@@ -311,19 +294,7 @@ public final class ChainSubModeBootstrap {
                 return false;
             }
             try {
-                Block block = context.getWorld().getBlock(target.getX(), target.getY(), target.getZ());
-                int metadata = context.getWorld().getBlockMetadata(
-                    target.getX(), target.getY(), target.getZ());
-                TileEntity tileEntity = context.getWorld().getTileEntity(
-                    target.getX(), target.getY(), target.getZ());
-                return ChainCropRules.isReliablyImmature(
-                    context.getWorld(),
-                    target.getX(),
-                    target.getY(),
-                    target.getZ(),
-                    block,
-                    metadata,
-                    tileEntity);
+                return context.getRuleReads().read(target).isReliablyImmature();
             } catch (RuntimeException | LinkageError failure) {
                 return false;
             }
@@ -336,8 +307,8 @@ public final class ChainSubModeBootstrap {
                 return false;
             }
 
-            return ChainBlockIdentity.matches(
-                context.getWorld(),
+            return ChainBlockIdentity.matchesRead(
+                context.getRuleReads().read(target),
                 context.getSampleBlock(),
                 context.getSampleMeta(),
                 context.getSampleTileIdentity(),

@@ -2,7 +2,6 @@ package club.heiqi.qz_miner.chain.planner;
 
 import net.minecraft.block.Block;
 import net.minecraft.entity.player.EntityPlayer;
-import net.minecraft.world.World;
 
 /**
  * 与冻结 seed 同种的 live source 匹配器。
@@ -26,20 +25,23 @@ public final class LiquidSourceBlockMatcher implements ChainBlockMatcher {
     }
 
     @Override
+    public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
+        return (player, target) -> matches(player, target, reads);
+    }
+
+    @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
+        return matches(player, target, RuleReadContext.live(player == null ? null : player.worldObj));
+    }
+
+    private boolean matches(EntityPlayer player, ChainTarget target, RuleReadContext reads) {
         if (!seedSource || player == null || target == null || player.worldObj == null) {
             return false;
         }
 
-        World world = player.worldObj;
-        int x = target.getX();
-        int y = target.getY();
-        int z = target.getZ();
         try {
-            Block candidateBlock = world.getBlock(x, y, z);
-            int candidateMetadata = world.getBlockMetadata(x, y, z);
-            return ChainLiquidRules.matchesSource(
-                    seedFluidIdentity, world, x, y, z, candidateBlock, candidateMetadata);
+            RuleReadContext.BlockRead read = reads.read(target);
+            return read.matchesLiquidSource(seedFluidIdentity);
         } catch (RuntimeException | LinkageError failure) {
             return false;
         }

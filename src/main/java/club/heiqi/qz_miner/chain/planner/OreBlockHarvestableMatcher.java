@@ -47,6 +47,12 @@ public class OreBlockHarvestableMatcher implements ChainBlockMatcher {
     }
 
     @Override
+    public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
+        return new OreBlockHarvestableMatcher((player, target) -> player != null && target != null
+                && reads.read(target).isOre(), harvestEvaluator, diagnostics);
+    }
+
+    @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
         if (!classifier.matches(player, target)) {
             return false;

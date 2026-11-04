@@ -14,13 +14,19 @@ public final class ModeExtensionMatcherDecorator {
     /** 为目标匹配器附加默认宽进安全门；生产 runtime 会按顶层 mode 注入 CHAIN 冻结能力门。 */
     public static ChainBlockMatcher decorateMatcher(
         ChainSubMode subMode, ChainBlockMatcher base, FrozenModePredicate extension) {
-        if (base == null || extension == null || extension.snapshot().isEmpty() || !isSupported(subMode)) {
-            return base;
-        }
+        return decorateMatcher(subMode, base, extension, null);
+    }
+
+    static ChainBlockMatcher decorateMatcher(ChainSubMode subMode, ChainBlockMatcher base,
+            FrozenModePredicate extension, RuleReadContext reads) {
+        if (base == null || extension == null || extension.snapshot().isEmpty() || !isSupported(subMode)) return base;
         return decorateMatcher(subMode, base,
-            (player, target) -> player != null && extension.matches(player.worldObj, target),
-            ChainHarvestRules::canPlanHarvest,
-            ModeExtensionMatcherDecorator::isValidCropTarget);
+            (player, target) -> player != null && extension.matchesRead(
+                    reads == null ? RuleReadContext.live(player.worldObj) : reads, target),
+            (player, target) -> ChainHarvestRules.planningEvaluator(null,
+                    reads == null ? RuleReadContext.live(player == null ? null : player.worldObj) : reads)
+                    .evaluate(player, target, false).isAccepted(),
+            (player, target) -> isValidCropTarget(player, target, reads));
     }
 
     /** 使用冻结快照为目标匹配器附加模式安全门。 */
@@ -37,6 +43,12 @@ public final class ModeExtensionMatcherDecorator {
             return base;
         }
         return decorateCandidateFilter(subMode, base, target -> extension.matches(world, target));
+    }
+
+    static ChainCandidateFilter decorateCandidateFilterRead(ChainSubMode subMode, ChainCandidateFilter base,
+            FrozenModePredicate extension, RuleReadContext reads) {
+        if (base == null || extension == null || extension.snapshot().isEmpty() || !isSupported(subMode)) return base;
+        return decorateCandidateFilter(subMode, base, target -> extension.matchesRead(reads, target));
     }
 
     static ChainBlockMatcher decorateMatcher(
@@ -61,9 +73,9 @@ public final class ModeExtensionMatcherDecorator {
         return target -> base.canTraverse(target) || extension.matches(target);
     }
 
-    private static boolean isValidCropTarget(EntityPlayer player, ChainTarget target) {
+    private static boolean isValidCropTarget(EntityPlayer player, ChainTarget target, RuleReadContext reads) {
         if (player == null || target == null || player.worldObj == null) return false;
-        Block block = player.worldObj.getBlock(target.getX(), target.getY(), target.getZ());
+        Block block = (reads == null ? RuleReadContext.live(player.worldObj) : reads).read(target).block();
         return block != null && block != Blocks.air && !block.getMaterial().isLiquid();
     }
 

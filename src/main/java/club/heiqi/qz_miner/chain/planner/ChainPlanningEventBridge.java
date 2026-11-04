@@ -29,6 +29,7 @@ import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
 import club.heiqi.qz_miner.parallel.ParallelTaskResult;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
+import club.heiqi.qz_miner.parallel.ParallelTickTask;
 import club.heiqi.qz_miner.toolswap.server.MinecraftAutoToolSwapInventoryPort;
 import net.minecraft.block.Block;
 import net.minecraft.entity.player.EntityPlayer;
@@ -186,7 +187,9 @@ public class ChainPlanningEventBridge {
         // registerPre 拒绝时发布 PlanCancelled，由执行桥释放已登记的上下文与窗口。
         final ChainExecutionContext context = new ChainExecutionContext(
                 playerUUID, serverRoundId, planningGen, shadowQueue, shadowSession, diagnostics);
+        context.attachPlanningReads(searchContext.getRuleReads());
         if (!executionBridge.registerPlanningContext(context)) {
+            context.releasePlanningReads();
             // 登记失败即结束，保留当前上下文的所有权。
             return;
         }
@@ -195,10 +198,23 @@ public class ChainPlanningEventBridge {
         try {
             ParallelTickSubscription subscription = MyMod.ensureParallelTickExecutor().registerPre(
                     "shadow-plan-" + playerUUID,
-                    control -> runShadowSlice(control, playerUUID, serverRoundId, planningGen, traverser, searchContext,
-                            matcher, shadowQueue, shadowSession, context, diagnostics));
+                    new ParallelTickTask() {
+                        @Override public ParallelTaskResult run(ParallelTickControl control) {
+                            try {
+                                ParallelTaskResult result = runShadowSlice(control, playerUUID, serverRoundId, planningGen, traverser,
+                                        searchContext, matcher, shadowQueue, shadowSession, context, diagnostics);
+                                if (result == ParallelTaskResult.COMPLETED) context.releasePlanningReads();
+                                return result;
+                            } catch (RuntimeException | LinkageError failure) {
+                                context.releasePlanningReads();
+                                throw failure;
+                            }
+                        }
+                        @Override public void cleanupAfterTermination() { context.releasePlanningReads(); }
+                    });
             context.attachPlanningSubscription(subscription);
         } catch (RejectedExecutionException e) {
+            context.releasePlanningReads();
             // 线程池拒绝注册时主动取消本轮，让状态机与执行桥统一收尾。
             MyMod.LOG.error("[ChainPlanning] Shadow worker pool exhausted for player {}, cancelling plan gen {}",
                     playerUUID, Integer.valueOf(planningGen), e);
@@ -245,11 +261,14 @@ public class ChainPlanningEventBridge {
 
         // 活性由 context 与控制器共同判定，事件携带冻结代际供状态机筛选。
 
+        long progressRevisionBefore = searchContext.getProgressRevision();
+        boolean preparedProgress = searchContext.observePreparationProgress();
         if (control.shouldYield()) {
+            if (preparedProgress && !publishPlanningProgress(context, searchContext, playerUUID, serverRoundId, planningGen)) {
+                return ParallelTaskResult.TERMINATED;
+            }
             return ParallelTaskResult.YIELDED;
         }
-
-        long progressRevisionBefore = searchContext.getProgressRevision();
         TraversalStepResult traversalResult = ChainTraversalSupport.step(
                 traverser,
                 searchContext,
@@ -272,17 +291,9 @@ public class ChainPlanningEventBridge {
         // 仅已提交的候选事务或可恢复游标推进刷新 watchdog。
         // 两个诊断计数字段均传 confirmedCount，watchdog 依据进度事件时间戳判断活性。
         final int confirmedCount = searchContext.getConfirmedCount();
-        if (searchContext.getProgressRevision() != progressRevisionBefore) {
-            if (!context.publishPlanningProgressIfActive(new Runnable() {
-                @Override
-                public void run() {
-                    bus.publish(new PlanProgress(playerUUID, serverRoundId, planningGen,
-                            ChainTickSource.currentServerTick(), ChainTickSource.nowNanos(),
-                            confirmedCount, confirmedCount));
-                }
-            })) {
-                return ParallelTaskResult.TERMINATED;
-            }
+        if (searchContext.getProgressRevision() != progressRevisionBefore
+                && !publishPlanningProgress(context, searchContext, playerUUID, serverRoundId, planningGen)) {
+            return ParallelTaskResult.TERMINATED;
         }
 
         boolean shouldContinue = traversalResult == TraversalStepResult.CONTINUE
@@ -345,6 +356,13 @@ public class ChainPlanningEventBridge {
     }
 
     /** worker 自然取消只在仍活跃时发布；外部取消胜出后保持静默。 */
+    private boolean publishPlanningProgress(ChainExecutionContext context, ChainSearchContext searchContext,
+            UUID playerUUID, long serverRoundId, int planningGen) {
+        final int count = searchContext.getConfirmedCount();
+        return context.publishPlanningProgressIfActive(() -> bus.publish(new PlanProgress(playerUUID, serverRoundId, planningGen,
+                ChainTickSource.currentServerTick(), ChainTickSource.nowNanos(), count, count)));
+    }
+
     private void publishWorkerCancellation(ChainExecutionContext context,
             ChainPlanningRuntimeFactory.PlanningDiagnostics diagnostics, UUID playerUUID,
             long serverRoundId, int planningGen, final String reason) {

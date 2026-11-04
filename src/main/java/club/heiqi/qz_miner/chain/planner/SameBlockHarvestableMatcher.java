@@ -70,6 +70,14 @@ public class SameBlockHarvestableMatcher implements ChainBlockMatcher {
     }
 
     @Override
+    public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
+        return new SameBlockHarvestableMatcher(sampleBlock, sampleMeta, sampleTileIdentity,
+                (player, target) -> player != null && target != null
+                        && ChainBlockIdentity.matchesRead(reads.read(target), sampleBlock, sampleMeta, sampleTileIdentity, target),
+                harvestEvaluator, diagnostics);
+    }
+
+    @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
         if (!classifier.matches(player, target)) {
             return false;

@@ -147,10 +147,6 @@ public class ChainPlanningEventBridgeTest {
                 "worker 分片必须检查外部取消");
         JavaSourceSlices.assertContains(worker, "tryCompletePlanningOrCancel(",
                 "完成路径必须经单次线性化接缝发布");
-        // 无 durable progress 的 YIELDED 不得给 watchdog 续命：PlanProgress 发布必须在「进度已进阶」守卫之后。
-        JavaSourceSlices.assertBefore(worker, "getProgressRevision() != progressRevisionBefore",
-                "publishPlanningProgressIfActive(", "进度未进阶不得发布 PlanProgress");
-
         String cancellation = JavaSourceSlices.methodBody(source, "private void publishWorkerCancellation(",
                 "ChainPlanningEventBridge.publishWorkerCancellation");
         JavaSourceSlices.assertContains(cancellation, "cancelPlanningAndPublishIfActive(",

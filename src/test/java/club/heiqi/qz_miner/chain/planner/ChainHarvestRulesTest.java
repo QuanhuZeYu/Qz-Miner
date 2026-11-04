@@ -24,8 +24,6 @@ import net.minecraft.item.ItemStack;
 public class ChainHarvestRulesTest {
 
     private static final UUID PLAYER = UUID.fromString("00000000-0000-0000-0000-0000000000B2");
-    private static final String FACTORY_PATH =
-            "src/main/java/club/heiqi/qz_miner/chain/planner/ChainPlanningRuntimeFactory.java";
     private static final String BRIDGE_PATH =
             "src/main/java/club/heiqi/qz_miner/chain/planner/ChainPlanningEventBridge.java";
     private static final String EXECUTOR_PATH =
@@ -153,12 +151,6 @@ public class ChainHarvestRulesTest {
         JavaSourceSlices.assertAbsent(admission, "getCurrentEquippedItem", "规划 admission 不得读手持工具");
         JavaSourceSlices.assertAbsent(admission, "player.inventory", "规划 admission 不得读背包");
         JavaSourceSlices.assertAbsent(admission, "canHarvestBlock(", "规划 admission 不得做采掘能力判定");
-
-        String factory = JavaSourceSlices.stripped(FACTORY_PATH);
-        String extensionMatcher = JavaSourceSlices.methodBody(factory,
-                "private static ChainBlockMatcher decorateModeExtensionMatcher(", "decorateModeExtensionMatcher");
-        JavaSourceSlices.assertBefore(extensionMatcher, "evaluator.evaluate(", "evaluation.record(",
-                "扩展门必须先求值再落诊断");
 
         String onPlanStarted = JavaSourceSlices.methodBody(JavaSourceSlices.stripped(BRIDGE_PATH),
                 "private void onPlanStarted(", "ChainPlanningEventBridge.onPlanStarted");

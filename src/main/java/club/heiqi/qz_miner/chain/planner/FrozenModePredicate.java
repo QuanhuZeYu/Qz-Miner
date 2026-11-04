@@ -14,11 +14,16 @@ public final class FrozenModePredicate {
     }
 
     public boolean matches(World world, ChainTarget target) {
-        if (world == null || target == null || snapshot.isEmpty()) return false;
-        Block block = world.getBlock(target.getX(), target.getY(), target.getZ());
+        return matchesRead(RuleReadContext.live(world), target);
+    }
+
+    public boolean matchesRead(RuleReadContext reads, ChainTarget target) {
+        if (reads == null || target == null || snapshot.isEmpty()) return false;
+        RuleReadContext.BlockRead read = reads.read(target);
+        Block block = read.block();
         if (block == null || block == Blocks.air) return false;
         return snapshot.matches(ObjectGroupBlockPredicate.registryName(block),
-                world.getBlockMetadata(target.getX(), target.getY(), target.getZ()));
+                read.metadata());
     }
 
     public ModeExtensionSnapshot snapshot() { return snapshot; }

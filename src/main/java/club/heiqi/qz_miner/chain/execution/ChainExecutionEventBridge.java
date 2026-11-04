@@ -170,7 +170,10 @@ public class ChainExecutionEventBridge {
         // 将弱一致视图按 UUID 排序，起点跨 tick 轮转。
         List<ChainExecutionContext> contexts = roundRobinSnapshot(registry.snapshot(), lastServedPlayerUUID);
         for (ChainExecutionContext context : contexts) {
-            if (consumeContext(context, timeBudget)) {
+            long preparationBefore = context.getPreparationWorkRevision();
+            boolean served = consumeContext(context, timeBudget);
+            // 保存准备工作同样消耗共享预算，沿原轮转游标让其他玩家在下一 tick 获得机会。
+            if (served || context.getPreparationWorkRevision() != preparationBefore) {
                 lastServedPlayerUUID = context.getPlayerUUID();
             }
         }
@@ -200,6 +203,7 @@ public class ChainExecutionEventBridge {
             return false;
         }
         EntityPlayerMP player = (EntityPlayerMP) rawPlayer;
+        if (timeBudget != null) context.preparePlanningReads(timeBudget::hasTimeLeft);
 
         // 三元组2：解析执行器
         ChainSession session = context.getSession();

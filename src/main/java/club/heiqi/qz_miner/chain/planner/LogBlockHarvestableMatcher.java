@@ -45,6 +45,12 @@ public class LogBlockHarvestableMatcher implements ChainBlockMatcher {
     }
 
     @Override
+    public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
+        return new LogBlockHarvestableMatcher((player, target) -> player != null && target != null
+                && reads.read(target).isLog(), harvestEvaluator, diagnostics);
+    }
+
+    @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
         if (!classifier.matches(player, target)) {
             return false;

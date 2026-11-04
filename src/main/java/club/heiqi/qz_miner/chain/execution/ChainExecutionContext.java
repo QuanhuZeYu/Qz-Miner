@@ -4,6 +4,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
+import club.heiqi.qz_miner.chain.planner.RuleReadContext;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
 
@@ -62,6 +63,27 @@ public final class ChainExecutionContext {
     private boolean subscriptionCancellationIssued;
     private boolean planningCompletionObserved;
     private boolean executionStopPending;
+    private volatile RuleReadContext planningReads;
+    private long preparationWorkRevision;
+
+    long getPreparationWorkRevision() { return preparationWorkRevision; }
+
+    public void attachPlanningReads(RuleReadContext reads) { planningReads = reads; }
+
+    public void preparePlanningReads(java.util.function.BooleanSupplier hasBudget) {
+        RuleReadContext reads = planningReads;
+        if (reads != null && !isExternalPlanningCancellationRequested()) {
+            long before = reads.preparationRevision();
+            reads.prepare(hasBudget);
+            if (reads.preparationRevision() != before) preparationWorkRevision++;
+        }
+    }
+
+    public void releasePlanningReads() {
+        RuleReadContext reads = planningReads;
+        planningReads = null;
+        if (reads != null) reads.close();
+    }
 
     /**
      * 构造执行上下文。

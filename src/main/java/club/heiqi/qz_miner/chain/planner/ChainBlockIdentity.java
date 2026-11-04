@@ -50,11 +50,18 @@ public final class ChainBlockIdentity {
     /** 先比较 block/meta，再把候选 live TE 立即纯值化后执行 token 矩阵。 */
     static boolean matches(World world, Block sampleBlock, int sampleMeta, TileIdentityToken sampleTileIdentity,
             ChainTarget target, ChainPlanningRuntimeFactory.PlanningDiagnostics diagnostics) {
-        if (world == null || sampleBlock == null || target == null) {
-            return false;
-        }
+        return matchesRead(RuleReadContext.live(world).read(target), sampleBlock, sampleMeta, sampleTileIdentity, target, diagnostics);
+    }
 
-        Block targetBlock = world.getBlock(target.getX(), target.getY(), target.getZ());
+    public static boolean matchesRead(RuleReadContext.BlockRead read, Block sampleBlock, int sampleMeta,
+            TileIdentityToken sampleTileIdentity, ChainTarget target) {
+        return matchesRead(read, sampleBlock, sampleMeta, sampleTileIdentity, target, null);
+    }
+
+    static boolean matchesRead(RuleReadContext.BlockRead read, Block sampleBlock, int sampleMeta,
+            TileIdentityToken sampleTileIdentity, ChainTarget target, ChainPlanningRuntimeFactory.PlanningDiagnostics diagnostics) {
+        if (read == null || !read.isAvailable() || sampleBlock == null || target == null) return false;
+        Block targetBlock = read.block();
         if (diagnostics != null) {
             diagnostics.captureCandidateBlock(target, targetBlock, -1);
         }
@@ -62,7 +69,7 @@ public final class ChainBlockIdentity {
             return false;
         }
 
-        int targetMeta = world.getBlockMetadata(target.getX(), target.getY(), target.getZ());
+        int targetMeta = read.metadata();
         if (diagnostics != null) {
             diagnostics.captureCandidateBlock(target, targetBlock, targetMeta);
         }
@@ -72,8 +79,7 @@ public final class ChainBlockIdentity {
 
         TileIdentityToken targetTileIdentity;
         try {
-            TileEntity targetTileEntity = world.getTileEntity(target.getX(), target.getY(), target.getZ());
-            targetTileIdentity = CompatAdapters.captureTileIdentity(targetTileEntity);
+            targetTileIdentity = read.tileIdentity();
         } catch (RuntimeException | LinkageError failure) {
             targetTileIdentity = TileIdentityToken.unresolved();
         }
