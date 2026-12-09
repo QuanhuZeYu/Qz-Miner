@@ -89,6 +89,11 @@ public final class AutoToolSwapServerBatchService {
             return scan(endpoint, target, Collections.<ToolSelector>emptyList());
         }
 
+        /** 补位只需当前槽的白名单身份；未知适配不接纳新实例。 */
+        default ToolCandidate inspectIdentity(Object endpoint, int slot) {
+            return null;
+        }
+
         /** 只读取本轮原工具所在槽，避免为恢复原工具遍历全背包。 */
         default CandidateSnapshot inspectSlot(Object endpoint, ChainTarget target, int slot) {
             CandidateScan scan = scan(endpoint, target, Collections.<ToolSelector>emptyList());
@@ -598,9 +603,16 @@ public final class AutoToolSwapServerBatchService {
 
     private boolean healthBindingMatches(LocalSession session, PendingAuthorization pending,
             AutoToolSwapInventoryPort inventory) {
-        return session == null ? matchesStackIdentity(inventory, pending.anchorSlot,
-                pending.initialHandIdentity, pending.initialHandType, true)
-                : bindingStillMatches(session, inventory);
+        if (session != null) {
+            return bindingStillMatches(session, inventory);
+        }
+        HandBinding binding = matchingHandBinding(pending.endpoint, pending.toolPolicy,
+                pending.anchorSlot, pending.handBinding, inventory);
+        if (binding == null) {
+            return false;
+        }
+        pending.handBinding = binding;
+        return true;
     }
 
     private PrepareResult stopAuthorizationHealth(LocalSession session, PendingAuthorization pending,
@@ -742,6 +754,13 @@ public final class AutoToolSwapServerBatchService {
         boolean emptyStart = session.initialHandEmpty && session.ledger == null;
         if (hand.handEligible() && (!hand.anchorState().isEmpty() || emptyStart)) {
             return harvestAuthority(session, target);
+        }
+        if (hasLifetime(hand.anchorState())) {
+            // 主线程权威保留 HarvestCheck 等扩展；静态能力门不能提前否定正常手持。
+            PrepareResult authority = harvestAuthority(session, target);
+            if (authority != PrepareResult.SKIP_TARGET) {
+                return authority;
+            }
         }
         boolean available = hasLifetime(hand.anchorState()) || (emptyStart && hand.anchorState().isEmpty());
         if (session.ledger != null) {
@@ -1109,6 +1128,10 @@ public final class AutoToolSwapServerBatchService {
             }
             if (inventory == null) continue;
             foundEndpoint = true;
+            if (endpoint == session.endpoint && !knownBorrowedLayout(ledger, inventory)
+                    && adoptBorrowedRefill(session, inventory)) {
+                ledger = session.ledger;
+            }
             AutoToolSwapStackState anchor = read(inventory, ledger.anchorSlot);
             AutoToolSwapStackState carrier = read(inventory, ledger.carrierSlot);
             if (anchor == null || carrier == null) continue;
@@ -1205,14 +1228,70 @@ public final class AutoToolSwapServerBatchService {
 
     private boolean bindingStillMatches(LocalSession session, AutoToolSwapInventoryPort inventory) {
         PhysicalLedger ledger = session.ledger;
-        boolean matches = ledger == null
-                ? matchesStackIdentity(inventory, session.anchorSlot, session.initialHandIdentity,
-                        session.initialHandType, true)
-                : knownBorrowedLayout(ledger, inventory);
-        if (!matches && ledger != null) {
-            session.conflict = true;
+        if (ledger == null) {
+            HandBinding binding = matchingHandBinding(session.endpoint, session.toolPolicy,
+                    session.anchorSlot, session.handBinding, inventory);
+            if (binding == null) {
+                return false;
+            }
+            session.handBinding = binding;
+            return true;
         }
-        return matches;
+        if (knownBorrowedLayout(ledger, inventory) || adoptBorrowedRefill(session, inventory)) {
+            return true;
+        }
+        session.conflict = true;
+        return false;
+    }
+
+    /** 已授权池允许耗尽后的同手槽补位；只更新绑定，不接管第三方的库存换位。 */
+    private HandBinding matchingHandBinding(Object endpoint, MiningToolPolicy toolPolicy, int anchorSlot,
+            HandBinding expected, AutoToolSwapInventoryPort inventory) {
+        if (matchesStackIdentity(inventory, anchorSlot, expected.identity, expected.type, true)) {
+            return expected;
+        }
+        try {
+            if (toolPolicy.mode() != MiningToolMode.TOOL_POOL || expected.identity == null
+                    || !inventory.hasPersonalInventoryWindow0() || !inventory.isCursorEmpty()
+                    || inventory.selectedHotbarSlot() != anchorSlot
+                    || !inventory.isStackBelowDurabilityReserve(expected.identity)) {
+                return null;
+            }
+            Object replacement = inventory.readStackIdentity(anchorSlot);
+            AutoToolSwapStackState state = read(inventory, anchorSlot);
+            if (replacement == null || replacement == expected.identity || !hasLifetime(state)) {
+                return null;
+            }
+            ToolCandidate identity = candidateSource.inspectIdentity(endpoint, anchorSlot);
+            if (identity == null || identity.slot() != anchorSlot || !toolPolicy.allowsInventoryTool(identity)
+                    || inventory.readStackIdentity(anchorSlot) != replacement
+                    || !sameContent(state, read(inventory, anchorSlot))) {
+                return null;
+            }
+            return new HandBinding(replacement, stackType(state));
+        } catch (RuntimeException | LinkageError failure) {
+            return null;
+        }
+    }
+
+    /** 补位发生在借用中时保留原工具载槽责任，不覆盖第三方放置的已耗尽工具。 */
+    private boolean adoptBorrowedRefill(LocalSession session, AutoToolSwapInventoryPort inventory) {
+        PhysicalLedger ledger = session.ledger;
+        if (ledger == null || !matchesStackIdentity(inventory, ledger.carrierSlot,
+                ledger.originalAnchorIdentity, ledger.originalAnchorType, false)) {
+            return false;
+        }
+        HandBinding previous = new HandBinding(ledger.activeBorrowedIdentity, ledger.activeBorrowedType);
+        HandBinding replacement = matchingHandBinding(session.endpoint, session.toolPolicy,
+                ledger.anchorSlot, previous, inventory);
+        if (replacement == null || replacement == previous
+                || !matchesStackIdentity(inventory, ledger.carrierSlot,
+                        ledger.originalAnchorIdentity, ledger.originalAnchorType, false)) {
+            return false;
+        }
+        session.ledger = new PhysicalLedger(ledger.anchorSlot, ledger.carrierSlot,
+                ledger.originalAnchorIdentity, replacement.identity, ledger.originalAnchorType, replacement.type);
+        return true;
     }
 
     private static boolean matchesStackIdentity(AutoToolSwapInventoryPort inventory, int slot,
@@ -1246,10 +1325,18 @@ public final class AutoToolSwapServerBatchService {
 
     private PrepareResult harvestAuthority(LocalSession session, ChainTarget target) {
         try {
-            boolean accepted = candidateSource.canHarvest(session.endpoint, target);
             AutoToolSwapInventoryPort inventory = createBoundInventory(session);
             if (inventory == null || !bindingStillMatches(session, inventory)) {
                 return stop(session, "tool_changed");
+            }
+            Object checkedHand = inventory.readStackIdentity(session.anchorSlot);
+            boolean accepted = candidateSource.canHarvest(session.endpoint, target);
+            inventory = createBoundInventory(session);
+            if (inventory == null || !bindingStillMatches(session, inventory)) {
+                return stop(session, "tool_changed");
+            }
+            if (inventory.readStackIdentity(session.anchorSlot) != checkedHand) {
+                return PrepareResult.SKIP_TARGET;
             }
             AutoToolSwapStackState hand = read(inventory, session.anchorSlot);
             boolean allowedEmpty = session.initialHandEmpty && session.ledger == null
@@ -1429,6 +1516,17 @@ public final class AutoToolSwapServerBatchService {
         }
     }
 
+    /** 当前授权手持的真实实例与注册类型，补位通过白名单后整体替换。 */
+    private static final class HandBinding {
+        private final Object identity;
+        private final String type;
+
+        private HandBinding(Object identity, String type) {
+            this.identity = identity;
+            this.type = type;
+        }
+    }
+
     /** 未进入执行的单玩家有界捕获；原始栈实例只在服务端主线程持有。 */
     private static final class PendingAuthorization {
         private final long id;
@@ -1439,9 +1537,8 @@ public final class AutoToolSwapServerBatchService {
         private final int anchorSlot;
         private final Policy policy;
         private final MiningToolPolicy toolPolicy;
-        private final Object initialHandIdentity;
+        private HandBinding handBinding;
         private final boolean initialHandEmpty;
-        private final String initialHandType;
         private boolean bound;
         private long serverRoundId;
         private int generation;
@@ -1458,9 +1555,8 @@ public final class AutoToolSwapServerBatchService {
             this.anchorSlot = context.anchorSlot;
             this.policy = policy;
             this.toolPolicy = toolPolicy;
-            this.initialHandIdentity = initialHandIdentity;
+            this.handBinding = new HandBinding(initialHandIdentity, initialHandType);
             this.initialHandEmpty = initialHandEmpty;
-            this.initialHandType = initialHandType;
         }
 
         private boolean matches(BatchContext context) {
@@ -1481,9 +1577,8 @@ public final class AutoToolSwapServerBatchService {
         private final int anchorSlot;
         private final long ownerEpoch;
         private final long authorizationId;
-        private final Object initialHandIdentity;
+        private HandBinding handBinding;
         private final boolean initialHandEmpty;
-        private final String initialHandType;
         private final Policy policy;
         private final MiningToolPolicy toolPolicy;
         private long lastBatchEpoch;
@@ -1505,9 +1600,8 @@ public final class AutoToolSwapServerBatchService {
             this.anchorSlot = context.anchorSlot;
             this.ownerEpoch = ownerEpoch;
             this.authorizationId = authorization.id;
-            this.initialHandIdentity = authorization.initialHandIdentity;
+            this.handBinding = authorization.handBinding;
             this.initialHandEmpty = authorization.initialHandEmpty;
-            this.initialHandType = authorization.initialHandType;
             this.policy = authorization.policy;
             this.toolPolicy = authorization.toolPolicy;
         }

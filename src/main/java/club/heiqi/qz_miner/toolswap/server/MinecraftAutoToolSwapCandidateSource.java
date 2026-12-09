@@ -37,6 +37,17 @@ public final class MinecraftAutoToolSwapCandidateSource
                 Collections.<ToolSelector>emptyList(), false);
     }
 
+    /** 补位接纳只读取当前手的授权身份，不扫描背包或读取目标。 */
+    @Override
+    public ToolCandidate inspectIdentity(Object endpoint, int slot) {
+        if (!(endpoint instanceof EntityPlayerMP) || !AutoToolSwapProtocol.isInventorySlot(slot)) {
+            return null;
+        }
+        EntityPlayerMP player = (EntityPlayerMP) endpoint;
+        return player.inventory == null ? null
+                : ToolHarvestEligibility.snapshotIdentity(slot, player.inventory.mainInventory[slot]);
+    }
+
     @Override
     public AutoToolSwapServerBatchService.CandidateScan scan(Object endpoint, ChainTarget target,
             List<ToolSelector> selectors) {

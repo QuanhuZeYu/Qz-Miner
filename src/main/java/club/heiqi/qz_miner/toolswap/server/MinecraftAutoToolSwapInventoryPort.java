@@ -1,7 +1,8 @@
 package club.heiqi.qz_miner.toolswap.server;
 
-import club.heiqi.qz_miner.toolswap.minecraft.AutoToolSwapStackStateFactory;
+import club.heiqi.qz_miner.toolswap.AutoToolUsabilityPolicy;
 import club.heiqi.qz_miner.toolswap.ToolHarvestEligibility;
+import club.heiqi.qz_miner.toolswap.minecraft.AutoToolSwapStackStateFactory;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapProtocol;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapStackState;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -80,6 +81,13 @@ public final class MinecraftAutoToolSwapInventoryPort implements AutoToolSwapInv
         }
         ItemStack stack = (ItemStack) stackIdentity;
         return stack.stackSize <= 0 || ToolHarvestEligibility.remainingDurability(stack) <= 0;
+    }
+
+    @Override
+    public boolean isStackBelowDurabilityReserve(Object stackIdentity) {
+        return stackIdentity instanceof ItemStack
+                && !AutoToolUsabilityPolicy.hasDurabilityReserve(
+                        ToolHarvestEligibility.remainingDurability((ItemStack) stackIdentity));
     }
 
     /**

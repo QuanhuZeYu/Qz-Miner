@@ -41,6 +41,11 @@ public interface AutoToolSwapInventoryPort {
         return false;
     }
 
+    /** 已绑定实例是否失去耐久储备；未知实现只认确定耗尽，不能放宽补位授权。 */
+    default boolean isStackBelowDurabilityReserve(Object stackIdentity) {
+        return isStackConsumed(stackIdentity);
+    }
+
     /**
      * 原子交换两个个人 inventory 槽位。正常返回后 mutation 已提交，
      * 后续同步失败仅重试完整库存 publication。

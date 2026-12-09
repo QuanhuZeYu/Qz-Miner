@@ -40,7 +40,6 @@ import cpw.mods.fml.relauncher.SideOnly;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
-import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.world.World;
@@ -64,10 +63,7 @@ public class ChainPreviewController {
     private volatile ChainSubMode previewSubMode;
     /** 当前已接受的输入快照，值变化决定换代。 */
     private PreviewInputSnapshot currentInputSnapshot;
-    private volatile boolean toolInventoryChanged;
-    private ItemStack previewHeldTool;
-    private int previewHeldSlot = -1;
-    private boolean previewHeldUsable;
+    private final PreviewMiningToolState previewTools = new PreviewMiningToolState();
     /** 仅目标抖动使用的稳定窗口，语义变化即时换代。 */
     private final PreviewTargetDebounce targetDebounce = new PreviewTargetDebounce();
 
@@ -89,9 +85,9 @@ public class ChainPreviewController {
         stopPreview();
     }
 
-    /** 库存包只发布失效信号；能力重建仍在客户端主线程和既有预览预算内完成。 */
-    public void onToolInventoryChanged() {
-        toolInventoryChanged = true;
+    /** 库存包只合并真实同步槽；能力重建仍沿客户端 tick 的既有预览入口。 */
+    public void onToolInventoryChanged(EntityPlayer player, long synchronizedSlots) {
+        previewTools.onInventorySync(player, synchronizedSlots);
     }
 
     /**
@@ -185,12 +181,14 @@ public class ChainPreviewController {
         long inputConfigRevision = PreviewInputSnapshot.currentConfigRevision();
         long inputObjectGroupRevision = PreviewInputSnapshot.currentObjectGroupRevision();
         PreviewInputSnapshot currentSnapshot = currentInputSnapshot;
-        ItemStack heldTool = player.inventory.getCurrentItem();
-        boolean heldUsable = club.heiqi.qz_miner.toolswap.AutoToolUsabilityPolicy.hasDurabilityReserve(
-                club.heiqi.qz_miner.toolswap.ToolHarvestEligibility.remainingDurability(heldTool));
-        boolean toolChanged = selectedMode == ChainMode.CHAIN && (toolInventoryChanged
-                || heldTool != previewHeldTool || player.inventory.currentItem != previewHeldSlot
-                || heldUsable != previewHeldUsable);
+        boolean toolChanged = false;
+        if (selectedMode == ChainMode.CHAIN) {
+            toolChanged = previewTools.refresh(player,
+                    MyMod.chainStateService.getClientState().getAcceptedMiningToolPolicy(),
+                    minecraft.currentScreen != null);
+        } else {
+            previewTools.clear();
+        }
         boolean semanticChanged = toolChanged || PreviewInputSnapshot.semanticIdentityDiffers(
             currentSnapshot,
             world,
@@ -226,10 +224,6 @@ public class ChainPreviewController {
             inputSettings,
             inputConfigRevision,
             inputObjectGroupRevision);
-        toolInventoryChanged = false;
-        previewHeldTool = heldTool;
-        previewHeldSlot = player.inventory.currentItem;
-        previewHeldUsable = heldUsable;
         startPreview(world, target, concreteFace, selectedMode, selectedSubMode);
     }
 
@@ -302,6 +296,11 @@ public class ChainPreviewController {
             modeExtension = MyMod.chainStateService.getClientState().getServerObjectGroups().resolve(
                     ObjectGroupMode.maskFor(selectedSubMode),
                     club.heiqi.qz_miner.chain.planner.ObjectGroupBlockPredicate.registryName(sampleBlock), sampleMeta);
+        }
+        if (selectedMode == ChainMode.CHAIN) {
+            previewTools.captureBaseline(player,
+                    MyMod.chainStateService.getClientState().getAcceptedMiningToolPolicy(),
+                    minecraft.currentScreen != null);
         }
         final ChainSession previewSession = new ChainSession(new ChainRequest(
             player.getUniqueID(),
@@ -645,8 +644,7 @@ public class ChainPreviewController {
     private void stopPreview() {
         // 失活清空输入快照和去抖窗口，下次按键从首 tick 建立新预览。
         currentInputSnapshot = null;
-        previewHeldTool = null;
-        previewHeldSlot = -1;
+        previewTools.clear();
         targetDebounce.reset();
         resetPreview(true);
     }

@@ -7,7 +7,6 @@ import java.util.List;
 import net.minecraft.block.Block;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
-import net.minecraftforge.common.ForgeHooks;
 import net.minecraftforge.oredict.OreDictionary;
 
 /** 自动工具候选与保留的冻结能力内部类型共用的采掘资格规则。 */
@@ -45,14 +44,20 @@ public final class ToolHarvestEligibility {
         if (stack == null || stack.stackSize <= 0 || stack.getItem() == null || target == null) {
             return false;
         }
-        if (target.getHarvestTool(metadata) != null) {
-            return ForgeHooks.canToolHarvestBlock(target, metadata, stack);
-        }
+        // Forge 的无工具材质规则优先于 harvestTool；标签也可能只用于效率。
         if (target.getMaterial().isToolNotRequired()) {
             return true;
         }
-        // 未声明 harvestTool 的工具沿稳定 Item API 判定收获能力。
         try {
+            String harvestTool = target.getHarvestTool(metadata);
+            if (harvestTool != null) {
+                int harvestLevel = stack.getItem().getHarvestLevel(stack, harvestTool);
+                if (harvestLevel >= 0) {
+                    // 明确声明的等级不足时直接拒绝，不用旧式 API 绕过等级要求。
+                    return harvestLevel >= target.getHarvestLevel(metadata);
+                }
+            }
+            // 缺少正式等级时兼容旧式 Item 能力；此共享入口不读取玩家或触发 HarvestCheck。
             return stack.getItem().canHarvestBlock(target, stack);
         } catch (RuntimeException failure) {
             return false;

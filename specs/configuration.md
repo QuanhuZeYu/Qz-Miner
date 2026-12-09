@@ -22,7 +22,7 @@
 - 对象组最多 64 组、每组 1..128 成员、总计最多 2048 成员；ID 最长 64 字符、registry 最长 256 字符、canonical 最长 1024 UTF-8 bytes，wire payload 最多 `32 * 1024` bytes。共享模式且 selector 重叠的组拒绝发布。
 - 扩展仅适用 `chain_base/chain_ore/chain_logging/area_same_block/area_ore/interact_base/interact_crop`；原匹配始终保留，无组命中时行为不变，不新增滚轮模式。
 - 工具优先列表 `client.autoToolPrioritySelectors` 另支持 `namespace:path@*`、`namespace:path@<meta>` 与 `ore:<name>`，不支持集合。它表达有序优先级而非白名单，未命中候选仍参与；对象组不接受 `ore:`。
-- 备用工具池使用相同工具 selector 语法并表达白名单；只有显式选择 `tool_pool` 且池非空才允许备用工具。收获能力和同注册名都不代替工具实例身份，不自动推断同类工具可互换。工具策略请求与确认使用有界解码，非法输入不改变已接受策略；完整协议属于 `5.6` 联机兼容区间。
+- 备用工具池使用相同工具 selector 语法并表达白名单；只有显式选择 `tool_pool` 且池非空才允许备用工具。同类工具不会自动获得授权，接替实例必须命中本轮白名单，并遵守[挖矿生命周期](<mining-lifecycle.md>)的寿命与库存边界。工具策略请求与确认使用有界解码，非法输入不改变已接受策略；完整协议属于 `5.6` 联机兼容区间。
 
 ## 验收
 
