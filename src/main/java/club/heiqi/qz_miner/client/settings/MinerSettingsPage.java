@@ -44,6 +44,7 @@ public final class MinerSettingsPage implements ScenePage {
     private final Signal<Boolean> active;
     private final Signal<Boolean> dirty;
     private final Signal<String> notice;
+    private final Signal<String> miningToolStatus;
     private final Signal<Boolean> confirm;
     private final Map<ConfigKey<?>, Signal<?>> values = new LinkedHashMap<ConfigKey<?>, Signal<?>>();
     private Runnable leave;
@@ -69,10 +70,12 @@ public final class MinerSettingsPage implements ScenePage {
         active = domain.signal(true);
         dirty = domain.signal(false);
         notice = domain.signal("");
+        miningToolStatus = domain.signal("");
         confirm = domain.signal(false);
     }
 
     public void locale(String language) { locale.set(language); }
+    public void miningToolStatus(String status) { miningToolStatus.set(status); }
     public void refreshServerFacts() {
         if (draft.access() != MinerSettingsAccess.REMOTE) return;
         Map<ConfigKey<?>, String> facts = new LinkedHashMap<ConfigKey<?>, String>();
@@ -124,14 +127,25 @@ public final class MinerSettingsPage implements ScenePage {
         requests.add(field(QzMinerConfigSchema.CHAIN_LOGGING_SHELL_LAYERS));
         content.add(requests).add(appearance.line());
         SceneNode tools = group("tools");
-        tools.add(appearance.label(() -> source(QzMinerConfigSchema.AUTO_TOOL_SWAP_ENABLED), 0.84f, true));
-        tools.add(field(QzMinerConfigSchema.AUTO_TOOL_SWAP_ENABLED));
+        tools.add(appearance.label(miningToolStatus, 0.9f, true));
+        tools.add(field(QzMinerConfigSchema.MINING_TOOL_MODE));
+        tools.add(appearance.label(hint(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS), 0.9f, true));
+        tools.add(new MinerStringListEditor(c, stringList(draft.value(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS)),
+                next -> {
+                    draft.set(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS, next);
+                    changed();
+                }, enabled(), label(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS),
+                error("client.miningToolPoolSelectors"), this::text).create());
+        content.add(tools).add(appearance.line());
+        SceneNode limits = group("tool_limits");
+        limits.add(appearance.label(() -> source(QzMinerConfigSchema.AUTO_TOOL_SWAP_ENABLED), 0.84f, true));
+        limits.add(field(QzMinerConfigSchema.AUTO_TOOL_SWAP_ENABLED));
         if (draft.access().canEdit(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS)) {
-            tools.add(new MinerStringListEditor(c, stringList(draft.value(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS)),
+            limits.add(new MinerStringListEditor(c, stringList(draft.value(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS)),
                     next -> { draft.set(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS, next); changed(); },
                     enabled(), text("settings.qz_miner.tools"), error("client.autoToolPrioritySelectors"), this::text).create());
-        } else tools.add(readOnly(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS));
-        return content.add(tools);
+        } else limits.add(readOnly(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS));
+        return content.add(limits);
     }
 
     private SceneNode preview(ScenePageContext c) {

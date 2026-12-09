@@ -50,6 +50,7 @@ public final class ConfigValueBridge {
         Config.parallelBudgetMode = snapshot.parallelBudgetMode;
         Config.parallelSliceBudgetMs = snapshot.parallelSliceBudgetMs;
         Config.harvestExhaustionPerBlock = snapshot.harvestExhaustionPerBlock;
+        Config.serverAutoToolSwapEnabled = snapshot.autoToolSwapEnabled;
     }
 
     /**
@@ -63,6 +64,8 @@ public final class ConfigValueBridge {
         }
         Config.clientEnablePreviewRender = snapshot.clientEnablePreviewRender;
         Config.tunnelDirectionSource = snapshot.tunnelDirectionSource;
+        Config.miningToolMode = snapshot.miningToolMode;
+        Config.miningToolPoolSelectors = snapshot.miningToolPoolSelectors;
         Config.autoToolSwapEnabled = snapshot.autoToolSwapEnabled;
         Config.autoToolPrioritySelectors = Collections.unmodifiableList(
                 new ArrayList<club.heiqi.qz_miner.toolswap.ToolSelector>(snapshot.autoToolPrioritySelectors));

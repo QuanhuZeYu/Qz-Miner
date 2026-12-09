@@ -31,6 +31,16 @@ public interface AutoToolSwapInventoryPort {
      */
     AutoToolSwapStackState readInventorySlot(int inventorySlot);
 
+    /** 主线程专用的不透明栈实例身份；不得传入 worker 或协议快照。 */
+    default Object readStackIdentity(int inventorySlot) {
+        throw new UnsupportedOperationException("stack identity is not implemented");
+    }
+
+    /** 已绑定实例是否确已耗尽；用于区分耗尽后的空槽与主动移走。 */
+    default boolean isStackConsumed(Object stackIdentity) {
+        return false;
+    }
+
     /**
      * 原子交换两个个人 inventory 槽位。正常返回后 mutation 已提交，
      * 后续同步失败仅重试完整库存 publication。

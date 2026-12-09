@@ -42,7 +42,7 @@ public final class ToolHarvestEligibility {
 
     /** 使用显式 Forge 工具等级或稳定 Item API 判断真实栈能否收获目标。 */
     public static boolean canHarvest(ItemStack stack, Block target, int metadata) {
-        if (stack == null || stack.getItem() == null || target == null) {
+        if (stack == null || stack.stackSize <= 0 || stack.getItem() == null || target == null) {
             return false;
         }
         if (target.getHarvestTool(metadata) != null) {
@@ -63,6 +63,9 @@ public final class ToolHarvestEligibility {
 
     /** @return 剩余耐久；空栈与不可损耗物映射为无限。 */
     public static int remainingDurability(ItemStack stack) {
+        if (stack != null && stack.stackSize <= 0) {
+            return 0;
+        }
         return stack == null || !stack.isItemStackDamageable() ? Integer.MAX_VALUE
                 : Math.max(0, stack.getMaxDamage() - stack.getItemDamage());
     }
@@ -75,7 +78,7 @@ public final class ToolHarvestEligibility {
 
     /** 捕获客户端 selector 与规划排序共用的纯候选事实。 */
     public static ToolCandidate snapshotCandidate(int slot, ItemStack stack, Block target, int metadata) {
-        if (stack == null || stack.getItem() == null) return null;
+        if (stack == null || stack.stackSize <= 0 || stack.getItem() == null) return null;
         Item item = stack.getItem();
         return new ToolCandidate(slot, registryId(item), stableSubtype(stack), oreNames(stack),
                 isEffective(stack, target, metadata), canHarvest(stack, target, metadata),
@@ -84,7 +87,7 @@ public final class ToolHarvestEligibility {
 
     /** 捕获只用于 selector 排序的候选身份，不提前求值目标能力。 */
     public static ToolCandidate snapshotIdentity(int slot, ItemStack stack) {
-        if (stack == null || stack.getItem() == null) return null;
+        if (stack == null || stack.stackSize <= 0 || stack.getItem() == null) return null;
         Item item = stack.getItem();
         return new ToolCandidate(slot, registryId(item), stableSubtype(stack), oreNames(stack),
                 true, true, Integer.MAX_VALUE);

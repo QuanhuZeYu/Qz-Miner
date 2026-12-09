@@ -10,6 +10,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.config.CommittedSnapshot;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupRuleSet;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 
 /**
  * 客户端连锁状态。
@@ -34,6 +35,9 @@ public class ChainClientState extends AbstractChainModeState {
     private volatile int serverChainMaxBlocks = Config.chainMaxBlocks;
     private volatile int serverMatchedTargetCount;
     private volatile TunnelDirectionSource acceptedTunnelDirectionSource = TunnelDirectionSource.legacyDefault();
+    private volatile MiningToolPolicy acceptedMiningToolPolicy = MiningToolPolicy.heldOnly();
+    private volatile long requestedMiningToolPolicyRevision = -1L;
+    private volatile long acceptedMiningToolPolicyRevision = -1L;
     private volatile ObjectGroupRuleSet serverObjectGroups = ObjectGroupRuleSet.EMPTY;
     private volatile long serverObjectGroupRevision;
     private volatile boolean objectGroupSyncAccepted;
@@ -133,6 +137,60 @@ public class ChainClientState extends AbstractChainModeState {
     /** 连接初始化与清理时重置为 legacy LOOK，按本连接 ACK 更新。 */
     public void resetAcceptedTunnelDirectionSource() {
         acceptedTunnelDirectionSource = TunnelDirectionSource.legacyDefault();
+    }
+
+    /** 当前请求待确认时安全回退仅手持，最近一次 ACK 事实仍保留。 */
+    public MiningToolPolicy getAcceptedMiningToolPolicy() {
+        return requestedMiningToolPolicyRevision > acceptedMiningToolPolicyRevision
+                ? MiningToolPolicy.heldOnly() : acceptedMiningToolPolicy;
+    }
+
+    /** 客户端主线程在同一次配置 ACK publication 内发布。 */
+    public void setAcceptedMiningToolPolicy(MiningToolPolicy policy) {
+        if (policy == null) {
+            throw new IllegalArgumentException("已确认工具策略不能为空");
+        }
+        acceptedMiningToolPolicy = policy;
+    }
+
+    public void resetAcceptedMiningToolPolicy() {
+        acceptedMiningToolPolicy = MiningToolPolicy.heldOnly();
+        requestedMiningToolPolicyRevision = -1L;
+        acceptedMiningToolPolicyRevision = -1L;
+    }
+
+    /** 新提交标记 pending，规划 getter 收紧为仅手持。 */
+    public void registerMiningToolPolicyRequest(long revision) {
+        if (revision >= 0L) {
+            requestedMiningToolPolicyRevision = Math.max(requestedMiningToolPolicyRevision, revision);
+        }
+    }
+
+    /** 旧请求 ACK 不得覆盖最新请求的 accepted 投影。 */
+    public boolean acceptsMiningToolPolicyRevision(long revision) {
+        return revision >= 0L && revision >= requestedMiningToolPolicyRevision
+                && revision >= acceptedMiningToolPolicyRevision;
+    }
+
+    public void setAcceptedMiningToolPolicy(MiningToolPolicy policy, long revision) {
+        if (!acceptsMiningToolPolicyRevision(revision)) {
+            return;
+        }
+        setAcceptedMiningToolPolicy(policy);
+        acceptedMiningToolPolicyRevision = revision;
+    }
+
+    public boolean isMiningToolPolicySyncAccepted() {
+        return requestedMiningToolPolicyRevision >= 0L
+                && acceptedMiningToolPolicyRevision == requestedMiningToolPolicyRevision;
+    }
+
+    public long getRequestedMiningToolPolicyRevision() {
+        return requestedMiningToolPolicyRevision;
+    }
+
+    public long getAcceptedMiningToolPolicyRevision() {
+        return acceptedMiningToolPolicyRevision;
     }
 
     public ObjectGroupRuleSet getServerObjectGroups() {

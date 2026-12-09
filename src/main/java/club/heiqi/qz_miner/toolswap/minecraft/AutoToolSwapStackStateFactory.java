@@ -19,7 +19,7 @@ public final class AutoToolSwapStackStateFactory {
      * @return 不持有原始栈的不可变状态
      */
     public static AutoToolSwapStackState capture(ItemStack stack) {
-        if (stack == null || stack.getItem() == null) {
+        if (stack == null || stack.stackSize <= 0 || stack.getItem() == null) {
             return AutoToolSwapStackState.empty();
         }
         String roleKey = roleKey(stack);

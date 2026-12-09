@@ -22,6 +22,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.selection.CuboidBounds;
 import club.heiqi.qz_miner.chain.selection.CuboidSelection;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
+import club.heiqi.qz_miner.chain.state.ChainRequest;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupRuleSet;
 import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
@@ -148,12 +149,12 @@ public class ChainPlanningEventBridge {
         // 冻结本轮配置，供 runtime 工厂装配 traverser/matcher 及执行桥解析执行器。
         final int requestedRadius = playerState.getRequestedChainRadius();
         final int requestedMaxBlocks = playerState.getRequestedChainMaxBlocks();
-        final ChainSession shadowSession = new ChainSession(
+        final ChainSession shadowSession = new ChainSession(new ChainRequest(
                 playerUUID, mode, subMode, origin,
                 event.getSideHit(), event.getHitX(), event.getHitY(), event.getHitZ(),
                 requestedRadius, requestedMaxBlocks, modeExtension,
                 seedSnapshot.getSampleBlock(), seedSnapshot.getSampleMeta(),
-                seedSnapshot.getSampleTileIdentity(), cuboidBounds);
+                seedSnapshot.getSampleTileIdentity(), cuboidBounds, event.getMiningTools()));
         final ChainPlanningRuntimeFactory.PlanningDiagnostics diagnostics =
                 ChainPlanningRuntimeFactory.PlanningDiagnostics.production(playerUUID, serverRoundId, planningGen,
                         String.valueOf(mode), String.valueOf(subMode));
@@ -161,11 +162,10 @@ public class ChainPlanningEventBridge {
         diagnostics.logPlanStarted(seedRegistryName == null ? "minecraft:unknown" : String.valueOf(seedRegistryName),
                 seedSnapshot.getSampleMeta(), origin, Thread.currentThread().getName(), player.inventory.currentItem,
                 MinecraftAutoToolSwapInventoryPort.describeStack(player.inventory.getCurrentItem()));
-        // CHAIN 冻结采掘能力供 worker 判定拓扑；其余模式按世界、空间和子模式结构收集目标。
+        // 能力在首块消耗前已经冻结，规划与执行共用动作窗口的工具授权。
         final PlanningToolCapabilitySnapshot capabilitySnapshot =
                 ChainPlanningRuntimeFactory.usesFrozenToolCapabilities(mode)
-                        ? PlanningToolCapabilitySnapshot.capture(
-                                player, Config.autoToolPrioritySelectors, true)
+                        ? event.getMiningTools() == null ? null : event.getMiningTools().getCapabilities()
                         : null;
         // 复用 runtime 工厂装配本轮规划。
         final ChainPlanningRuntime runtime = ChainPlanningRuntimeFactory.createForServer(

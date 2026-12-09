@@ -16,6 +16,7 @@ import club.heiqi.qz_miner.config.PreviewRenderBackend;
 import club.heiqi.qz_miner.config.QzMinerConfigDefaults;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.toolswap.ToolSelector;
+import club.heiqi.qz_miner.toolswap.MiningToolMode;
 
 /**
  * 运行时配置静态字段门面。
@@ -62,7 +63,11 @@ public class Config {
     public static double harvestExhaustionPerBlock = QzMinerConfigDefaults.HARVEST_EXHAUSTION_PER_BLOCK;
     public static boolean clientEnablePreviewRender = QzMinerConfigDefaults.CLIENT_ENABLE_PREVIEW_RENDER;
     public static TunnelDirectionSource tunnelDirectionSource = TunnelDirectionSource.legacyDefault();
+    public static MiningToolMode miningToolMode = MiningToolMode.HELD_ONLY;
+    public static List<ToolSelector> miningToolPoolSelectors = Collections.emptyList();
     public static boolean autoToolSwapEnabled = QzMinerConfigDefaults.CLIENT_AUTO_TOOL_SWAP_ENABLED;
+    /** 服务端主线程已发布的工具池上限，独立于本机 client 字段发布时序。 */
+    public static boolean serverAutoToolSwapEnabled = QzMinerConfigDefaults.CLIENT_AUTO_TOOL_SWAP_ENABLED;
     public static List<ToolSelector> autoToolPrioritySelectors = Collections.emptyList();
     public static int clientPreviewMaxRadius = QzMinerConfigDefaults.CLIENT_PREVIEW_MAX_RADIUS;
     public static int clientPreviewMaxTargets = QzMinerConfigDefaults.CLIENT_PREVIEW_MAX_TARGETS;

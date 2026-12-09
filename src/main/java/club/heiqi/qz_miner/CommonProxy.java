@@ -10,6 +10,9 @@ import club.heiqi.qz_miner.config.CommittedSnapshot;
 import club.heiqi.qz_miner.config.ServerConfigHotApplyService;
 import club.heiqi.qz_miner.config.ServerConfigMutationService;
 import club.heiqi.qz_miner.network.PacketCuboidSelectionSync;
+import club.heiqi.qz_miner.network.MiningToolPolicyWireConfig;
+import club.heiqi.qz_miner.network.ServerChainConfigRequestDispatch;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLLoadCompleteEvent;
 import cpw.mods.fml.common.event.FMLModIdMappingEvent;
@@ -102,6 +105,12 @@ public class CommonProxy {
     public void handleClientChainConfigSync(
             int chainRadius, int chainMaxBlocks, int matchedTargetCount,
             int protocolVersion, int tunnelDirectionCode, boolean rawValid, INetHandler netHandler) {
+    }
+
+    public void handleClientChainConfigSync(
+            int chainRadius, int chainMaxBlocks, int matchedTargetCount,
+            int protocolVersion, int tunnelDirectionCode, boolean rawValid,
+            MiningToolPolicyWireConfig miningToolPolicy, INetHandler netHandler) {
     }
 
     /**
@@ -198,20 +207,25 @@ public class CommonProxy {
 
                     @Override
                     public void revalidateOnlineAccepted(CommittedSnapshot committed) {
-                        revalidateOnlineAcceptedConfig();
+                        revalidateOnlineAcceptedConfig(committed);
                     }
                 });
         event.registerServerCommand(new QzMinerCommand(
                 ServerConfigMutationService.fromBootstrap(), MyMod.serverConfigHotApplyService));
     }
 
-    private static void revalidateOnlineAcceptedConfig() {
+    private static void revalidateOnlineAcceptedConfig(CommittedSnapshot committed) {
         if (MyMod.chainStateService == null) return;
         for (ChainPlayerState state : MyMod.chainStateService.getPlayerStates()) {
             int radius = state.getRequestedChainRadius() > 0
                     ? Math.min(Config.chainRadius, state.getRequestedChainRadius()) : Config.chainRadius;
             int maxBlocks = state.resolveAcceptedChainMaxBlocks();
+            MiningToolPolicy policy = state.resolveMiningToolPolicy(committed.snapshot.autoToolSwapEnabled);
+            if (!policy.equals(state.getAcceptedMiningToolPolicy())) {
+                ServerChainConfigRequestDispatch.cancelCurrentRound(state.getPlayerUUID());
+            }
             state.setAcceptedChainConfig(radius, maxBlocks, state.getAcceptedTunnelDirectionSource());
+            state.setAcceptedMiningToolPolicy(policy);
             if (MyMod.chainConfigProjectionBridge != null) {
                 MyMod.chainConfigProjectionBridge.sendAcceptedConfig(state.getPlayerUUID(), 0);
             }

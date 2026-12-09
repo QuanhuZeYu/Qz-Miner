@@ -12,6 +12,7 @@ import club.heiqi.qz_miner.network.PacketChainConfigRequest;
 import club.heiqi.qz_miner.network.PacketObjectGroupConfigRequest;
 import club.heiqi.qz_miner.network.ObjectGroupWireConfig;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import club.heiqi.qz_miner.thread.ServerMainThreadDispatcher;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.relauncher.Side;
@@ -121,12 +122,8 @@ public class ClientConfigChangeListener implements ConfigBootstrap.CommitListene
 
     private void publishClientAndRequest(CommittedSnapshot committed) {
         ConfigValueBridge.applyClientFromSnapshot(committed.snapshot);
-        if (ClientProxy.autoToolSwapAdapter != null) {
-            ClientProxy.autoToolSwapAdapter.onConfigChanged(
-                    committed.snapshot.autoToolSwapEnabled);
-        }
         syncClientRequestedChainConfig(committed.snapshot.chainRadius, committed.snapshot.chainMaxBlocks,
-                committed.snapshot.tunnelDirectionSource);
+                committed.snapshot.tunnelDirectionSource, committed.snapshot.miningToolPolicy, committed.epoch);
         syncClientObjectGroups(committed);
     }
 
@@ -144,6 +141,16 @@ public class ClientConfigChangeListener implements ConfigBootstrap.CommitListene
     /** 将客户端 requested 三字段发送给服务端终裁。 */
     public static void syncClientRequestedChainConfig(int requestedRadius, int requestedMaxBlocks,
             TunnelDirectionSource source) {
+        syncClientRequestedChainConfig(requestedRadius, requestedMaxBlocks, source, MiningToolPolicy.heldOnly());
+    }
+
+    public static void syncClientRequestedChainConfig(int requestedRadius, int requestedMaxBlocks,
+            TunnelDirectionSource source, MiningToolPolicy miningToolPolicy) {
+        syncClientRequestedChainConfig(requestedRadius, requestedMaxBlocks, source, miningToolPolicy, 0L);
+    }
+
+    public static void syncClientRequestedChainConfig(int requestedRadius, int requestedMaxBlocks,
+            TunnelDirectionSource source, MiningToolPolicy miningToolPolicy, long revision) {
         if (MyMod.chainStateService == null) {
             return;
         }
@@ -152,18 +159,29 @@ public class ClientConfigChangeListener implements ConfigBootstrap.CommitListene
         if (MyMod.networkMain == null) {
             return;
         }
+        ClientConnectionLifecycle.Token token = ClientConnectionLifecycle.capture();
+        if (!token.isConnectionActive()) {
+            return;
+        }
+        MiningToolPolicy previousPolicy = MyMod.chainStateService.getClientState().getAcceptedMiningToolPolicy();
+        MyMod.chainStateService.getClientState().registerMiningToolPolicyRequest(revision);
+        if (!previousPolicy.equals(MyMod.chainStateService.getClientState().getAcceptedMiningToolPolicy())
+                && ClientProxy.chainPreviewController != null) {
+            ClientProxy.chainPreviewController.stopPreviewForLifecycle();
+        }
 
         MyMod.networkMain.network.sendToServer(new PacketChainConfigRequest(
-                requestedRadius, requestedMaxBlocks, source));
+                requestedRadius, requestedMaxBlocks, source, miningToolPolicy, revision));
     }
 
     /**
      * 从当前已验证快照同步请求值（登录等路径）。
      */
     public static void syncClientRequestedChainConfig() {
-        ValidatedSnapshot snapshot = ConfigBootstrap.currentValidatedSnapshot();
+        CommittedSnapshot committed = ConfigBootstrap.currentCommittedSnapshot();
+        ValidatedSnapshot snapshot = committed.snapshot;
         syncClientRequestedChainConfig(snapshot.chainRadius, snapshot.chainMaxBlocks,
-                snapshot.tunnelDirectionSource);
+                snapshot.tunnelDirectionSource, snapshot.miningToolPolicy, committed.epoch);
     }
 
     /** 保存/回载 后发送完整对象组配置；revision 与 rules 使用同一不可变提交包装。 */

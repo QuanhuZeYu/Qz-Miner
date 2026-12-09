@@ -14,9 +14,13 @@ import club.heiqi.qz_miner.chain.eventbus.ChainEventBus;
 import club.heiqi.qz_miner.chain.eventbus.ChainTickSource;
 import club.heiqi.qz_miner.chain.eventbus.event.LifecycleCleanup;
 import club.heiqi.qz_miner.chain.eventbus.event.PlanCancelled;
+import club.heiqi.qz_miner.chain.eventbus.event.PlanStarted;
 import club.heiqi.qz_miner.chain.eventbus.event.WatchdogTimeout;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.config.CommittedSnapshot;
+import club.heiqi.qz_miner.toolswap.AutoToolUsabilityPolicy;
+import club.heiqi.qz_miner.toolswap.MiningToolMode;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import club.heiqi.qz_miner.toolswap.ToolCandidate;
 import club.heiqi.qz_miner.toolswap.ToolSelector;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapProtocol;
@@ -26,6 +30,7 @@ import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.util.ChatComponentTranslation;
 
 /**
  * 普通 CHAIN/AREA 的服务端本地批量自动工具服务。
@@ -79,9 +84,54 @@ public final class AutoToolSwapServerBatchService {
     public interface CandidateSource {
         CandidateScan scan(Object endpoint, ChainTarget target, List<ToolSelector> selectors);
 
+        /** 生产适配只读绑定手；默认实现保留已有纯值边界的调用兼容。 */
+        default CandidateScan inspectHand(Object endpoint, ChainTarget target) {
+            return scan(endpoint, target, Collections.<ToolSelector>emptyList());
+        }
+
+        /** 只读取本轮原工具所在槽，避免为恢复原工具遍历全背包。 */
+        default CandidateSnapshot inspectSlot(Object endpoint, ChainTarget target, int slot) {
+            CandidateScan scan = scan(endpoint, target, Collections.<ToolSelector>emptyList());
+            if (scan != null && scan.status() == ScanStatus.READY) {
+                for (CandidateSnapshot candidate : scan.candidates()) {
+                    if (candidate.slot() == slot) {
+                        return candidate;
+                    }
+                }
+            }
+            return null;
+        }
+
+        /** 玩家池先限定授权集合，服务器 priority 仅在集合内排序。 */
+        default CandidateScan scan(Object endpoint, ChainTarget target, MiningToolPolicy toolPolicy,
+                List<ToolSelector> priorities) {
+            CandidateScan scan = scan(endpoint, target, priorities);
+            if (scan == null || scan.status() != ScanStatus.READY) {
+                return scan;
+            }
+            List<CandidateSnapshot> allowed = new ArrayList<CandidateSnapshot>();
+            boolean available = false;
+            for (CandidateSnapshot candidate : scan.candidates()) {
+                if (toolPolicy.allowsInventoryTool(candidate.candidate())) {
+                    available |= AutoToolUsabilityPolicy.hasDurabilityReserve(
+                            candidate.stackState().remainingDurability());
+                    if (candidate.candidate().isEligibleForSwap()) {
+                        allowed.add(candidate);
+                    }
+                }
+            }
+            return CandidateScan.ready(scan.worldIdentity(), scan.dimension(), scan.anchorSlot(),
+                    scan.targetIdentity(), scan.anchorState(), scan.handEligible(), allowed, available);
+        }
+
         boolean targetStillMatches(Object endpoint, ChainTarget target, TargetIdentity identity);
 
         boolean canHarvest(Object endpoint, ChainTarget target);
+
+        /** 空规划收口只检查显式工具池的寿命，不读取目标或执行库存换位。 */
+        default boolean hasAuthorizedToolWithLifetime(Object endpoint, MiningToolPolicy toolPolicy) {
+            throw new UnsupportedOperationException("targetless tool lifetime scan is not implemented");
+        }
     }
 
     /** 只有通过 token 与 live identity gate 后才可创建的库存端口。 */
@@ -140,10 +190,11 @@ public final class AutoToolSwapServerBatchService {
         private final AutoToolSwapStackState anchorState;
         private final boolean handEligible;
         private final List<CandidateSnapshot> candidates;
+        private final boolean authorizedToolAvailable;
 
         private CandidateScan(ScanStatus status, Object worldIdentity, int dimension, int anchorSlot,
                 TargetIdentity targetIdentity, AutoToolSwapStackState anchorState, boolean handEligible,
-                List<CandidateSnapshot> candidates) {
+                List<CandidateSnapshot> candidates, boolean authorizedToolAvailable) {
             if (status == null) throw new IllegalArgumentException("scan status must not be null");
             this.status = status;
             this.worldIdentity = worldIdentity;
@@ -152,6 +203,7 @@ public final class AutoToolSwapServerBatchService {
             this.targetIdentity = targetIdentity;
             this.anchorState = anchorState;
             this.handEligible = handEligible;
+            this.authorizedToolAvailable = authorizedToolAvailable;
             this.candidates = Collections.unmodifiableList(new ArrayList<CandidateSnapshot>(
                     candidates == null ? Collections.<CandidateSnapshot>emptyList() : candidates));
         }
@@ -159,19 +211,33 @@ public final class AutoToolSwapServerBatchService {
         public static CandidateScan ready(Object worldIdentity, int dimension, int anchorSlot,
                 TargetIdentity targetIdentity, AutoToolSwapStackState anchorState, boolean handEligible,
                 List<CandidateSnapshot> candidates) {
+            boolean available = false;
+            if (candidates != null) {
+                for (CandidateSnapshot candidate : candidates) {
+                    available |= candidate != null && AutoToolUsabilityPolicy.hasDurabilityReserve(
+                            candidate.stackState().remainingDurability());
+                }
+            }
+            return ready(worldIdentity, dimension, anchorSlot, targetIdentity, anchorState,
+                    handEligible, candidates, available);
+        }
+
+        public static CandidateScan ready(Object worldIdentity, int dimension, int anchorSlot,
+                TargetIdentity targetIdentity, AutoToolSwapStackState anchorState, boolean handEligible,
+                List<CandidateSnapshot> candidates, boolean authorizedToolAvailable) {
             if (worldIdentity == null || !AutoToolSwapProtocol.isHotbarSlot(anchorSlot)
                     || targetIdentity == null || anchorState == null) {
                 throw new IllegalArgumentException("ready scan must contain complete live identity");
             }
             return new CandidateScan(ScanStatus.READY, worldIdentity, dimension, anchorSlot,
-                    targetIdentity, anchorState, handEligible, candidates);
+                    targetIdentity, anchorState, handEligible, candidates, authorizedToolAvailable);
         }
 
         public static CandidateScan classified(ScanStatus status, Object worldIdentity,
                 int dimension, int anchorSlot) {
             if (status == ScanStatus.READY) throw new IllegalArgumentException("READY requires ready factory");
             return new CandidateScan(status, worldIdentity, dimension, anchorSlot, null, null,
-                    false, Collections.<CandidateSnapshot>emptyList());
+                    false, Collections.<CandidateSnapshot>emptyList(), false);
         }
 
         public ScanStatus status() { return status; }
@@ -182,6 +248,7 @@ public final class AutoToolSwapServerBatchService {
         public AutoToolSwapStackState anchorState() { return anchorState; }
         public boolean handEligible() { return handEligible; }
         public List<CandidateSnapshot> candidates() { return candidates; }
+        public boolean authorizedToolAvailable() { return authorizedToolAvailable; }
     }
 
     /** begin 时冻结的执行身份。 */
@@ -336,6 +403,8 @@ public final class AutoToolSwapServerBatchService {
     interface DiagnosticSink { void log(String message); }
 
     private final Map<UUID, LocalSession> sessions = new HashMap<UUID, LocalSession>();
+    private final Map<UUID, PendingAuthorization> pendingAuthorizations =
+            new HashMap<UUID, PendingAuthorization>();
     private final Map<UUID, PublicationGate> publicationGates = new HashMap<UUID, PublicationGate>();
     private final Map<UUID, FinalizationResult> lastFinalizations =
             new HashMap<UUID, FinalizationResult>();
@@ -344,6 +413,7 @@ public final class AutoToolSwapServerBatchService {
     private final DiagnosticSink diagnosticSink;
     private Policy latestPolicy = Policy.disabled();
     private long lastOwnerEpoch;
+    private long lastAuthorizationId;
     private boolean lifecycleSubscribed;
 
     /** 创建 Minecraft 主线程候选与库存适配。 */
@@ -391,6 +461,7 @@ public final class AutoToolSwapServerBatchService {
     public synchronized void subscribeLifecycle(ChainEventBus bus) {
         if (bus == null || lifecycleSubscribed) return;
         lifecycleSubscribed = true;
+        bus.subscribe(PlanStarted.class, this::bindPendingAuthorization);
         bus.subscribe(PlanCancelled.class, event -> finalizeFromEvent(event.getPlayerUUID(),
                 event.getServerRoundId(), event.getGeneration(), false, CloseCause.PLAN_CANCELLED));
         bus.subscribe(WatchdogTimeout.class, event -> finalizeFromEvent(event.getPlayerUUID(),
@@ -413,82 +484,357 @@ public final class AutoToolSwapServerBatchService {
         }
     }
 
-    /** 生产 ordinary batch 入口。 */
-    public BatchToken beginOrdinaryBatch(EntityPlayerMP player, long serverRoundId,
-            int generation, long serverTick) {
-        if (player == null || player.worldObj == null) return null;
-        return beginOrdinaryBatch(new BatchContext(player.getUniqueID(), player, player.worldObj,
-                player.dimension, generation, serverRoundId, player.inventory.currentItem), serverTick);
+    /** 动作窗口只认同 tick 的首个捕获，避免后续观测抢占尚未 drain 的首个动作。 */
+    public long captureAuthorization(EntityPlayerMP player, MiningToolPolicy toolPolicy, long serverTick) {
+        BatchContext context = playerContext(player, 0L, 0);
+        return captureAuthorization(context, toolPolicy, serverTick);
     }
 
-    /** 为匹配的活动 owner 签发本 tick 唯一 mutation token，其余返回空。 */
+    /** 主线程纯值边界入口；真实栈实例仅保存在本服务。 */
+    public synchronized long captureAuthorization(BatchContext context, MiningToolPolicy toolPolicy,
+            long serverTick) {
+        if (context == null || serverTick < 0L || sessions.containsKey(context.playerId)) {
+            return 0L;
+        }
+        PendingAuthorization previous = pendingAuthorizations.get(context.playerId);
+        if (previous != null && (previous.bound || serverTick <= previous.capturedTick)) {
+            return 0L;
+        }
+        pendingAuthorizations.remove(context.playerId);
+        if (lastAuthorizationId == Long.MAX_VALUE) {
+            return 0L;
+        }
+        long authorizationId = ++lastAuthorizationId;
+        PendingAuthorization authorization = capture(context, toolPolicy, serverTick, authorizationId);
+        if (authorization == null) {
+            return 0L;
+        }
+        pendingAuthorizations.put(context.playerId, authorization);
+        return authorizationId;
+    }
+
+    /** 观测被拒绝或丢弃时仅释放其自身捕获，旧事件不能删除较新的授权。 */
+    public synchronized void discardAuthorization(UUID playerId, long authorizationId) {
+        PendingAuthorization pending = pendingAuthorizations.get(playerId);
+        if (authorizationId > 0L && pending != null && pending.id == authorizationId) {
+            pendingAuthorizations.remove(playerId);
+        }
+    }
+
+    /** 空规划收口的只读健康检查；不创建 session，不借用或写入库存。 */
+    public synchronized PrepareResult checkAuthorizationHealth(EntityPlayerMP player, long serverRoundId,
+            int generation, long serverTick, long authorizationId) {
+        if (player == null || authorizationId <= 0L || serverTick < 0L) {
+            return PrepareResult.STOP;
+        }
+        UUID playerId = player.getUniqueID();
+        LocalSession session = sessions.get(playerId);
+        PendingAuthorization pending = pendingAuthorizations.get(playerId);
+        if (session != null) {
+            if (session.authorizationId != authorizationId || session.serverRoundId != serverRoundId
+                    || session.generation != generation) {
+                return PrepareResult.STOP;
+            }
+            if (session.recoveryOnly || session.finalizing) {
+                return stopAuthorizationHealth(session, null, "tool_changed");
+            }
+        } else {
+            if (pending == null || pending.id != authorizationId || !pending.bound
+                    || pending.serverRoundId != serverRoundId || pending.generation != generation
+                    || serverTick < pending.capturedTick) {
+                return PrepareResult.STOP;
+            }
+            if (pending.stopNotified) {
+                return PrepareResult.STOP;
+            }
+        }
+        Object endpoint = session == null ? pending.endpoint : session.endpoint;
+        Object world = session == null ? pending.worldIdentity : session.worldIdentity;
+        int dimension = session == null ? pending.dimension : session.dimension;
+        int anchorSlot = session == null ? pending.anchorSlot : session.anchorSlot;
+        MiningToolPolicy policy = session == null ? pending.toolPolicy : session.toolPolicy;
+        try {
+            AutoToolSwapInventoryPort inventory = inventoryFactory.create(player);
+            if (!healthEndpointMatches(player, endpoint, world, dimension, anchorSlot, inventory)) {
+                return stopAuthorizationHealth(session, pending, "tool_changed");
+            }
+            if (inventory.isCreativeMode()) {
+                return PrepareResult.PROCEED;
+            }
+            if (!healthBindingMatches(session, pending, inventory)) {
+                return stopAuthorizationHealth(session, pending, "tool_changed");
+            }
+            AutoToolSwapStackState hand = read(inventory, anchorSlot);
+            boolean initialEmpty = session == null ? pending.initialHandEmpty
+                    : session.initialHandEmpty && session.ledger == null;
+            if (hasLifetime(hand) || (initialEmpty && hand != null && hand.isEmpty())) {
+                return PrepareResult.PROCEED;
+            }
+            if (session != null && session.ledger != null
+                    && hasLifetime(read(inventory, session.ledger.carrierSlot))) {
+                return PrepareResult.PROCEED;
+            }
+            if (policy.mode() != MiningToolMode.TOOL_POOL) {
+                return stopAuthorizationHealth(session, pending, "tools_exhausted");
+            }
+            boolean available = candidateSource.hasAuthorizedToolWithLifetime(player, policy);
+            if (!healthEndpointMatches(player, endpoint, world, dimension, anchorSlot, inventory)
+                    || !healthBindingMatches(session, pending, inventory)) {
+                return stopAuthorizationHealth(session, pending, "tool_changed");
+            }
+            return available ? PrepareResult.PROCEED
+                    : stopAuthorizationHealth(session, pending, "tools_exhausted");
+        } catch (RuntimeException | LinkageError failure) {
+            return stopAuthorizationHealth(session, pending, "tool_changed");
+        }
+    }
+
+    private static boolean healthEndpointMatches(EntityPlayerMP player, Object endpoint, Object world,
+            int dimension, int anchorSlot, AutoToolSwapInventoryPort inventory) {
+        return player == endpoint && player.worldObj == world && player.dimension == dimension
+                && player.inventory != null && inventory != null && inventory.isPlayerAlive()
+                && inventory.selectedHotbarSlot() == anchorSlot;
+    }
+
+    private boolean healthBindingMatches(LocalSession session, PendingAuthorization pending,
+            AutoToolSwapInventoryPort inventory) {
+        return session == null ? matchesStackIdentity(inventory, pending.anchorSlot,
+                pending.initialHandIdentity, pending.initialHandType, true)
+                : bindingStillMatches(session, inventory);
+    }
+
+    private PrepareResult stopAuthorizationHealth(LocalSession session, PendingAuthorization pending,
+            String reason) {
+        if (session != null) {
+            return stop(session, reason);
+        }
+        if (!pending.stopNotified) {
+            pending.stopNotified = true;
+            notifyToolStop(pending.endpoint, reason);
+        }
+        return PrepareResult.STOP;
+    }
+
+    /** 原入口安全缺省：仅绑定此刻手持，不授权背包工具。 */
+    public BatchToken beginOrdinaryBatch(EntityPlayerMP player, long serverRoundId,
+            int generation, long serverTick) {
+        return beginOrdinaryBatch(playerContext(player, serverRoundId, generation), serverTick);
+    }
+
+    /** 生产入口必须携带原动作窗口签发的正数授权 id。 */
+    public BatchToken beginOrdinaryBatch(EntityPlayerMP player, long serverRoundId,
+            int generation, long serverTick, long authorizationId) {
+        return beginOrdinaryBatch(playerContext(player, serverRoundId, generation), serverTick, authorizationId);
+    }
+
     public synchronized BatchToken beginOrdinaryBatch(BatchContext context, long serverTick) {
-        if (context == null || serverTick < 0L) return null;
-        LocalSession session = sessions.get(context.playerId);
-        if (session == null) {
-            if (lastOwnerEpoch == Long.MAX_VALUE) return null;
-            session = new LocalSession(++lastOwnerEpoch, context, latestPolicy);
-            sessions.put(context.playerId, session);
-            lastFinalizations.remove(context.playerId);
-        } else if (!session.matches(context) || session.recoveryOnly || session.finalizing) {
+        if (context == null || serverTick < 0L) {
             return null;
         }
-        if (session.lastBatchEpoch == Long.MAX_VALUE) return null;
+        LocalSession session = sessions.get(context.playerId);
+        if (session == null) {
+            if (pendingAuthorizations.containsKey(context.playerId) || lastOwnerEpoch == Long.MAX_VALUE) {
+                return null;
+            }
+            PendingAuthorization safeDefault = capture(context, MiningToolPolicy.heldOnly(), serverTick, 0L);
+            if (safeDefault == null) {
+                return null;
+            }
+            session = new LocalSession(++lastOwnerEpoch, context, safeDefault);
+            sessions.put(context.playerId, session);
+            lastFinalizations.remove(context.playerId);
+        }
+        return session.authorizationId == 0L ? issueBatchToken(session, context, serverTick) : null;
+    }
+
+    public synchronized BatchToken beginOrdinaryBatch(BatchContext context, long serverTick,
+            long authorizationId) {
+        if (context == null || serverTick < 0L || authorizationId <= 0L) {
+            return null;
+        }
+        LocalSession session = sessions.get(context.playerId);
+        if (session == null) {
+            PendingAuthorization pending = pendingAuthorizations.get(context.playerId);
+            if (pending == null || pending.id != authorizationId || !pending.matches(context)
+                    || serverTick < pending.capturedTick || lastOwnerEpoch == Long.MAX_VALUE) {
+                return null;
+            }
+            pendingAuthorizations.remove(context.playerId);
+            session = new LocalSession(++lastOwnerEpoch, context, pending);
+            sessions.put(context.playerId, session);
+            lastFinalizations.remove(context.playerId);
+        }
+        return session.authorizationId == authorizationId ? issueBatchToken(session, context, serverTick) : null;
+    }
+
+    private BatchToken issueBatchToken(LocalSession session, BatchContext context, long serverTick) {
+        if (!session.matches(context) || session.recoveryOnly || session.finalizing
+                || session.lastBatchEpoch == Long.MAX_VALUE) {
+            return null;
+        }
         session.lastBatchEpoch++;
         session.activeBatchEpoch = session.lastBatchEpoch;
         session.activeBatchTick = serverTick;
         return new BatchToken(context.playerId, session.ownerEpoch, session.activeBatchEpoch, serverTick);
     }
 
-    /**
-     * 每目标实时读取目标与库存，在服务端本地完成零次或一次 mutation 并返回决策。
-     */
+    private PendingAuthorization capture(BatchContext context, MiningToolPolicy toolPolicy,
+            long serverTick, long authorizationId) {
+        try {
+            AutoToolSwapInventoryPort inventory = inventoryFactory.create(context.endpoint);
+            if (inventory == null || !inventory.isPlayerAlive()
+                    || inventory.selectedHotbarSlot() != context.anchorSlot) {
+                return null;
+            }
+            AutoToolSwapStackState hand = inventory.readInventorySlot(context.anchorSlot);
+            Object identity = inventory.readStackIdentity(context.anchorSlot);
+            if (hand == null || (hand.isEmpty() ? identity != null : identity == null)) {
+                return null;
+            }
+            MiningToolPolicy effective = (toolPolicy == null ? MiningToolPolicy.heldOnly() : toolPolicy)
+                    .restrictToServer(latestPolicy.enabled);
+            return new PendingAuthorization(authorizationId, serverTick, context, latestPolicy,
+                    effective, identity, hand.isEmpty(), stackType(hand));
+        } catch (RuntimeException | LinkageError failure) {
+            return null;
+        }
+    }
+
+    private static BatchContext playerContext(EntityPlayerMP player, long serverRoundId, int generation) {
+        if (player == null || player.worldObj == null || player.inventory == null
+                || !AutoToolSwapProtocol.isHotbarSlot(player.inventory.currentItem)) {
+            return null;
+        }
+        return new BatchContext(player.getUniqueID(), player, player.worldObj, player.dimension,
+                generation, serverRoundId, player.inventory.currentItem);
+    }
+
+
+    /** 每目标先验证绑定实例，当前手适用时不读取工具池。 */
     public synchronized PrepareResult prepareTarget(BatchToken token, ChainTarget target, long serverTick) {
         LocalSession session = matchingActiveSession(token, serverTick);
-        if (session == null) return PrepareResult.STOP;
-        if (target == null || session.recoveryOnly) return session.recoveryOnly
-                ? PrepareResult.STOP : PrepareResult.SKIP_TARGET;
-        if (!session.policy.enabled) return harvestAuthority(session.endpoint, target);
-
-        CandidateScan scan;
-        try {
-            scan = candidateSource.scan(session.endpoint, target, session.policy.selectors);
-        } catch (RuntimeException failure) {
-            return PrepareResult.SKIP_TARGET;
-        } catch (LinkageError failure) {
-            return PrepareResult.SKIP_TARGET;
-        }
-        if (scan == null || scan.worldIdentity() != session.worldIdentity
-                || scan.dimension() != session.dimension || scan.anchorSlot() != session.anchorSlot) {
+        if (session == null) {
             return PrepareResult.STOP;
         }
-        if (scan.status() == ScanStatus.INVENTORY_UNSAFE) return PrepareResult.STOP;
-        if (scan.status() == ScanStatus.TARGET_INVALID) return PrepareResult.SKIP_TARGET;
-        if (scan.status() == ScanStatus.BYPASS) {
-            return harvestAuthority(session.endpoint, target);
+        if (session.recoveryOnly) {
+            return stop(session, "tool_changed");
         }
-        if (scan.handEligible()) return harvestAuthority(session.endpoint, target);
-
-        CandidateSnapshot selected = scan.candidates().isEmpty() ? null : scan.candidates().get(0);
-        if (selected == null) {
-            if (session.ledger != null) {
-                PrepareResult restored = restoreSegment(session, scan.targetIdentity(), target);
-                if (restored != PrepareResult.PROCEED) return restored;
+        AutoToolSwapInventoryPort inventory = createBoundInventory(session);
+        if (inventory == null || !bindingStillMatches(session, inventory)) {
+            return stop(session, "tool_changed");
+        }
+        if (target == null) {
+            return PrepareResult.SKIP_TARGET;
+        }
+        if (inventory.isCreativeMode()) {
+            return harvestAuthority(session, target);
+        }
+        CandidateScan hand;
+        try {
+            hand = candidateSource.inspectHand(session.endpoint, target);
+        } catch (RuntimeException | LinkageError failure) {
+            return PrepareResult.SKIP_TARGET;
+        }
+        PrepareResult classified = classifyScan(session, hand);
+        if (classified != null) {
+            return classified;
+        }
+        boolean emptyStart = session.initialHandEmpty && session.ledger == null;
+        if (hand.handEligible() && (!hand.anchorState().isEmpty() || emptyStart)) {
+            return harvestAuthority(session, target);
+        }
+        boolean available = hasLifetime(hand.anchorState()) || (emptyStart && hand.anchorState().isEmpty());
+        if (session.ledger != null) {
+            AutoToolSwapStackState original = read(inventory, session.ledger.carrierSlot);
+            available |= hasLifetime(original);
+            if (hasLifetime(original)) {
+                try {
+                    CandidateSnapshot candidate = candidateSource.inspectSlot(
+                            session.endpoint, target, session.ledger.carrierSlot);
+                    if (candidate != null && candidate.candidate().isEligibleForSwap()) {
+                        PrepareResult restored = restoreSegment(session, hand.targetIdentity(), target);
+                        return restored == PrepareResult.PROCEED ? harvestAuthority(session, target) : restored;
+                    }
+                } catch (RuntimeException | LinkageError failure) {
+                    return PrepareResult.SKIP_TARGET;
+                }
             }
-            return harvestAuthority(session.endpoint, target);
+        }
+        if (session.toolPolicy.mode() != MiningToolMode.TOOL_POOL) {
+            return available ? PrepareResult.SKIP_TARGET : stop(session, "tools_exhausted");
+        }
+        CandidateScan pool;
+        try {
+            pool = candidateSource.scan(session.endpoint, target, session.toolPolicy, session.policy.selectors);
+        } catch (RuntimeException | LinkageError failure) {
+            return PrepareResult.SKIP_TARGET;
+        }
+        classified = classifyScan(session, pool);
+        if (classified != null) {
+            return classified;
+        }
+        if (!bindingStillMatches(session, inventory)) {
+            return stop(session, "tool_changed");
+        }
+        CandidateSnapshot selected = null;
+        for (CandidateSnapshot candidate : pool.candidates()) {
+            if (session.toolPolicy.allowsInventoryTool(candidate.candidate())
+                    && candidate.candidate().isEligibleForSwap()) {
+                selected = candidate;
+                break;
+            }
+        }
+        if (selected == null) {
+            return available || pool.authorizedToolAvailable()
+                    ? PrepareResult.SKIP_TARGET : stop(session, "tools_exhausted");
         }
         if (session.ledger != null && selected.slot() == session.ledger.carrierSlot) {
-            PrepareResult restored = restoreSegment(session, scan.targetIdentity(), target);
-            return restored == PrepareResult.PROCEED
-                    ? harvestAuthority(session.endpoint, target) : restored;
+            PrepareResult restored = restoreSegment(session, pool.targetIdentity(), target);
+            return restored == PrepareResult.PROCEED ? harvestAuthority(session, target) : restored;
         }
-
         PrepareResult mutation = session.ledger == null
-                ? firstSwap(session, scan, selected, target)
-                : rotateBorrowedTool(session, scan, selected, target);
-        if (mutation != PrepareResult.PROCEED) return mutation;
-        return harvestAuthority(session.endpoint, target);
+                ? firstSwap(session, pool, selected, target)
+                : rotateBorrowedTool(session, pool, selected, target);
+        return mutation == PrepareResult.PROCEED ? harvestAuthority(session, target) : mutation;
     }
+
+    private PrepareResult classifyScan(LocalSession session, CandidateScan scan) {
+        if (scan == null || scan.worldIdentity() != session.worldIdentity
+                || scan.dimension() != session.dimension || scan.anchorSlot() != session.anchorSlot
+                || scan.status() == ScanStatus.INVENTORY_UNSAFE) {
+            return stop(session, "tool_changed");
+        }
+        if (scan.status() == ScanStatus.TARGET_INVALID) {
+            return PrepareResult.SKIP_TARGET;
+        }
+        return scan.status() == ScanStatus.BYPASS ? PrepareResult.SKIP_TARGET : null;
+    }
+
+    private PrepareResult stop(LocalSession session, String reason) {
+        session.recoveryOnly = true;
+        if (!session.stopNotified) {
+            session.stopNotified = true;
+            diagnose("tool-stop", session, reason);
+            notifyToolStop(session.endpoint, reason);
+        }
+        return PrepareResult.STOP;
+    }
+
+    private static void notifyToolStop(Object endpoint, String reason) {
+        if (endpoint instanceof EntityPlayerMP) {
+            try {
+                ((EntityPlayerMP) endpoint).addChatMessage(
+                        new ChatComponentTranslation("qz_miner.toolswap.stop." + reason));
+            } catch (RuntimeException | LinkageError ignored) {
+            }
+        }
+    }
+
+    private static boolean hasLifetime(AutoToolSwapStackState state) {
+        return state != null && !state.isEmpty()
+                && AutoToolUsabilityPolicy.hasDurabilityReserve(state.remainingDurability());
+    }
+
 
     /** batch 结束；terminal 路径先恢复并尝试最终 publication，再释放连锁 completion。 */
     public synchronized BatchEndResult endOrdinaryBatch(BatchToken token, BatchOutcome outcome,
@@ -511,6 +857,7 @@ public final class AutoToolSwapServerBatchService {
         if (playerId == null || cause == null || serverTick < 0L) {
             return new FinalizationResult(0L, FinalizationStatus.NO_SESSION, cause, false, false);
         }
+        pendingAuthorizations.remove(playerId);
         LocalSession session = sessions.get(playerId);
         if (session == null) {
             FinalizationResult previous = lastFinalizations.get(playerId);
@@ -529,6 +876,7 @@ public final class AutoToolSwapServerBatchService {
 
     /** 服务停止时逐 owner 结算恢复，ledger 经各自终局释放。 */
     public synchronized void finalizeAll(CloseCause cause, long serverTick) {
+        pendingAuthorizations.clear();
         for (UUID playerId : new ArrayList<UUID>(sessions.keySet())) {
             LocalSession session = sessions.get(playerId);
             if (session != null) finalizeSession(session, session.endpoint, null, cause, serverTick);
@@ -553,6 +901,7 @@ public final class AutoToolSwapServerBatchService {
 
     /** 清理层只能释放已无 ledger 且无 visibility dirty 的完成记录。 */
     public synchronized void releaseFinalizedPlayer(UUID playerId) {
+        pendingAuthorizations.remove(playerId);
         if (playerId == null || sessions.containsKey(playerId)) return;
         PublicationGate gate = publicationGates.get(playerId);
         if (gate == null || !gate.dirty) {
@@ -580,66 +929,88 @@ public final class AutoToolSwapServerBatchService {
 
     private PrepareResult firstSwap(LocalSession session, CandidateScan scan,
             CandidateSnapshot selected, ChainTarget target) {
-        if (selected.slot() == session.anchorSlot) return PrepareResult.SKIP_TARGET;
+        if (selected.slot() == session.anchorSlot) {
+            return PrepareResult.SKIP_TARGET;
+        }
         AutoToolSwapInventoryPort inventory = createSafeInventory(session);
-        if (inventory == null) return PrepareResult.STOP;
+        if (inventory == null || !bindingStillMatches(session, inventory)) {
+            return stop(session, "tool_changed");
+        }
         AutoToolSwapStackState anchor = read(inventory, session.anchorSlot);
         AutoToolSwapStackState candidate = read(inventory, selected.slot());
+        Object anchorIdentity = identity(inventory, session.anchorSlot);
+        Object candidateIdentity = identity(inventory, selected.slot());
         if (!sameContent(anchor, scan.anchorState()) || !sameContent(candidate, selected.stackState())
-                || candidate == null || candidate.isEmpty()
+                || candidate == null || candidate.isEmpty() || candidateIdentity == null
+                || (!anchor.isEmpty() && anchorIdentity == null)
                 || !targetMatches(session, target, scan.targetIdentity())) {
             return PrepareResult.SKIP_TARGET;
         }
-        PhysicalLedger after = new PhysicalLedger(session.anchorSlot, selected.slot(), anchor, candidate);
-        MutationPlan plan = MutationPlan.swap(session.anchorSlot, selected.slot(), anchor, candidate, after);
+        PhysicalLedger after = new PhysicalLedger(session.anchorSlot, selected.slot(),
+                anchorIdentity, candidateIdentity, stackType(anchor), stackType(candidate));
+        MutationPlan plan = MutationPlan.swap(session.anchorSlot, selected.slot(), anchor, candidate,
+                after, anchorIdentity, candidateIdentity);
         return executeMutation(session, inventory, plan);
     }
 
     private PrepareResult rotateBorrowedTool(LocalSession session, CandidateScan scan,
             CandidateSnapshot selected, ChainTarget target) {
         PhysicalLedger ledger = session.ledger;
-        if (ledger == null || selected.slot() == ledger.carrierSlot) return PrepareResult.STOP;
-        if (selected.slot() == session.anchorSlot) return PrepareResult.SKIP_TARGET;
+        if (ledger == null || selected.slot() == ledger.carrierSlot) {
+            return stop(session, "tool_changed");
+        }
+        if (selected.slot() == session.anchorSlot) {
+            return PrepareResult.SKIP_TARGET;
+        }
         AutoToolSwapInventoryPort inventory = createSafeInventory(session);
-        if (inventory == null) return PrepareResult.STOP;
+        if (inventory == null || !knownBorrowedLayout(ledger, inventory)) {
+            session.conflict = true;
+            return stop(session, "tool_changed");
+        }
         AutoToolSwapStackState anchor = read(inventory, session.anchorSlot);
         AutoToolSwapStackState carrier = read(inventory, ledger.carrierSlot);
         AutoToolSwapStackState candidate = read(inventory, selected.slot());
-        if (!knownBorrowedLayout(ledger, anchor, carrier)) {
-            session.recoveryOnly = true;
-            session.conflict = true;
-            return PrepareResult.STOP;
-        }
+        Object candidateIdentity = identity(inventory, selected.slot());
         if (!sameContent(candidate, selected.stackState()) || candidate == null || candidate.isEmpty()
-                || !targetMatches(session, target, scan.targetIdentity())) {
+                || candidateIdentity == null || !targetMatches(session, target, scan.targetIdentity())) {
             return PrepareResult.SKIP_TARGET;
         }
         PhysicalLedger after = new PhysicalLedger(session.anchorSlot, selected.slot(),
-                ledger.originalAnchorRole, candidate);
+                ledger.originalAnchorIdentity, candidateIdentity, ledger.originalAnchorType, stackType(candidate));
         MutationPlan plan = MutationPlan.rotate(session.anchorSlot, ledger.carrierSlot, selected.slot(),
-                anchor, carrier, candidate, after);
+                anchor, carrier, candidate, after, identity(inventory, session.anchorSlot),
+                identity(inventory, ledger.carrierSlot), candidateIdentity);
         return executeMutation(session, inventory, plan);
     }
 
-    /** 无候选或 candidate==carrier 时恢复当前 segment，将主手交还 carrier。 */
+    /** 显式选择回原工具时恢复 segment，空手不作为耗尽后的备选。 */
     private PrepareResult restoreSegment(LocalSession session, TargetIdentity targetIdentity, ChainTarget target) {
         PhysicalLedger ledger = session.ledger;
-        if (ledger == null) return PrepareResult.PROCEED;
+        if (ledger == null) {
+            return PrepareResult.PROCEED;
+        }
         AutoToolSwapInventoryPort inventory = createSafeInventory(session);
-        if (inventory == null) return PrepareResult.STOP;
+        if (inventory == null || !knownBorrowedLayout(ledger, inventory)) {
+            session.conflict = true;
+            return stop(session, "tool_changed");
+        }
         AutoToolSwapStackState anchor = read(inventory, ledger.anchorSlot);
         AutoToolSwapStackState carrier = read(inventory, ledger.carrierSlot);
-        if (!knownBorrowedLayout(ledger, anchor, carrier)
-                || !targetMatches(session, target, targetIdentity)) {
-            session.recoveryOnly = true;
-            return PrepareResult.STOP;
+        if (!targetMatches(session, target, targetIdentity)) {
+            return PrepareResult.SKIP_TARGET;
         }
-        return executeMutation(session, inventory,
-                MutationPlan.swap(ledger.anchorSlot, ledger.carrierSlot, anchor, carrier, null));
+        return executeMutation(session, inventory, MutationPlan.swap(ledger.anchorSlot, ledger.carrierSlot,
+                anchor, carrier, null, identity(inventory, ledger.anchorSlot),
+                identity(inventory, ledger.carrierSlot)));
     }
+
 
     private PrepareResult executeMutation(LocalSession session, AutoToolSwapInventoryPort inventory,
             MutationPlan plan) {
+        if (classifyImage(inventory, plan) != MutationExceptionImage.PRE_IMAGE) {
+            session.conflict = true;
+            return stop(session, "tool_changed");
+        }
         try {
             if (plan.rotation) {
                 inventory.rotateInventorySlotsAtomically(plan.slots[0], plan.slots[1], plan.slots[2]);
@@ -673,15 +1044,23 @@ public final class AutoToolSwapServerBatchService {
 
     private static MutationExceptionImage classifyImage(AutoToolSwapInventoryPort inventory, MutationPlan plan) {
         AutoToolSwapStackState[] current = new AutoToolSwapStackState[plan.slots.length];
+        Object[] currentIdentities = new Object[plan.slots.length];
         try {
-            for (int i = 0; i < plan.slots.length; i++) current[i] = inventory.readInventorySlot(plan.slots[i]);
+            for (int i = 0; i < plan.slots.length; i++) {
+                current[i] = inventory.readInventorySlot(plan.slots[i]);
+                currentIdentities[i] = inventory.readStackIdentity(plan.slots[i]);
+            }
         } catch (RuntimeException failure) {
             return MutationExceptionImage.UNKNOWN;
         } catch (LinkageError failure) {
             return MutationExceptionImage.UNKNOWN;
         }
-        if (sameImage(current, plan.pre)) return MutationExceptionImage.PRE_IMAGE;
-        if (sameImage(current, plan.post)) return MutationExceptionImage.POST_IMAGE;
+        if (sameImage(current, plan.pre) && sameIdentities(currentIdentities, plan.preIdentities)) {
+            return MutationExceptionImage.PRE_IMAGE;
+        }
+        if (sameImage(current, plan.post) && sameIdentities(currentIdentities, plan.postIdentities)) {
+            return MutationExceptionImage.POST_IMAGE;
+        }
         return MutationExceptionImage.UNKNOWN;
     }
 
@@ -733,9 +1112,14 @@ public final class AutoToolSwapServerBatchService {
             AutoToolSwapStackState anchor = read(inventory, ledger.anchorSlot);
             AutoToolSwapStackState carrier = read(inventory, ledger.carrierSlot);
             if (anchor == null || carrier == null) continue;
-            if (knownBorrowedLayout(ledger, anchor, carrier)) {
+            if (knownBorrowedLayout(ledger, inventory)) {
                 MutationPlan plan = MutationPlan.swap(ledger.anchorSlot, ledger.carrierSlot,
-                        anchor, carrier, null);
+                        anchor, carrier, null, identity(inventory, ledger.anchorSlot),
+                        identity(inventory, ledger.carrierSlot));
+                if (classifyImage(inventory, plan) != MutationExceptionImage.PRE_IMAGE) {
+                    session.conflict = true;
+                    return FinalizationStatus.CONFLICT;
+                }
                 session.endpoint = endpoint;
                 try {
                     inventory.swapInventorySlotsAtomically(ledger.anchorSlot, ledger.carrierSlot);
@@ -747,7 +1131,7 @@ public final class AutoToolSwapServerBatchService {
                     return classifyFinalRestoreFailure(session, inventory, plan);
                 }
             }
-            if (knownRestoredLayout(ledger, anchor, carrier)) {
+            if (knownRestoredLayout(ledger, inventory)) {
                 session.ledger = null;
                 session.endpoint = endpoint;
                 return FinalizationStatus.ALREADY_RESTORED;
@@ -793,20 +1177,62 @@ public final class AutoToolSwapServerBatchService {
         }
     }
 
-    private AutoToolSwapInventoryPort createSafeInventory(LocalSession session) {
-        AutoToolSwapInventoryPort inventory;
+    private AutoToolSwapInventoryPort createBoundInventory(LocalSession session) {
         try {
-            inventory = inventoryFactory.create(session.endpoint);
-            if (inventory == null || !inventory.isPlayerAlive() || inventory.isCreativeMode()
+            if (session.endpoint instanceof EntityPlayerMP) {
+                EntityPlayerMP player = (EntityPlayerMP) session.endpoint;
+                if (player.worldObj != session.worldIdentity || player.dimension != session.dimension
+                        || !session.playerId.equals(player.getUniqueID())) {
+                    return null;
+                }
+            }
+            AutoToolSwapInventoryPort inventory = inventoryFactory.create(session.endpoint);
+            if (inventory == null || !inventory.isPlayerAlive()
                     || !inventory.hasPersonalInventoryWindow0() || !inventory.isCursorEmpty()
-                    || inventory.selectedHotbarSlot() != session.anchorSlot) return null;
-        } catch (RuntimeException failure) {
-            return null;
-        } catch (LinkageError failure) {
+                    || inventory.selectedHotbarSlot() != session.anchorSlot) {
+                return null;
+            }
+            return inventory;
+        } catch (RuntimeException | LinkageError failure) {
             return null;
         }
-        return inventory;
     }
+
+    private AutoToolSwapInventoryPort createSafeInventory(LocalSession session) {
+        AutoToolSwapInventoryPort inventory = createBoundInventory(session);
+        return inventory == null || inventory.isCreativeMode() ? null : inventory;
+    }
+
+    private boolean bindingStillMatches(LocalSession session, AutoToolSwapInventoryPort inventory) {
+        PhysicalLedger ledger = session.ledger;
+        boolean matches = ledger == null
+                ? matchesStackIdentity(inventory, session.anchorSlot, session.initialHandIdentity,
+                        session.initialHandType, true)
+                : knownBorrowedLayout(ledger, inventory);
+        if (!matches && ledger != null) {
+            session.conflict = true;
+        }
+        return matches;
+    }
+
+    private static boolean matchesStackIdentity(AutoToolSwapInventoryPort inventory, int slot,
+            Object expectedIdentity, String expectedType, boolean allowConsumed) {
+        try {
+            Object actual = inventory.readStackIdentity(slot);
+            if (actual == expectedIdentity) {
+                AutoToolSwapStackState state = read(inventory, slot);
+                if (state == null || (actual == null && !state.isEmpty())) {
+                    return false;
+                }
+                return state.isEmpty() || (expectedType != null && expectedType.equals(stackType(state)));
+            }
+            return allowConsumed && actual == null && expectedIdentity != null
+                    && inventory.isStackConsumed(expectedIdentity);
+        } catch (RuntimeException | LinkageError failure) {
+            return false;
+        }
+    }
+
 
     private boolean targetMatches(LocalSession session, ChainTarget target, TargetIdentity identity) {
         try {
@@ -818,16 +1244,26 @@ public final class AutoToolSwapServerBatchService {
         }
     }
 
-    private PrepareResult harvestAuthority(Object endpoint, ChainTarget target) {
+    private PrepareResult harvestAuthority(LocalSession session, ChainTarget target) {
         try {
-            return candidateSource.canHarvest(endpoint, target)
-                    ? PrepareResult.PROCEED : PrepareResult.SKIP_TARGET;
-        } catch (RuntimeException failure) {
-            return PrepareResult.SKIP_TARGET;
-        } catch (LinkageError failure) {
+            boolean accepted = candidateSource.canHarvest(session.endpoint, target);
+            AutoToolSwapInventoryPort inventory = createBoundInventory(session);
+            if (inventory == null || !bindingStillMatches(session, inventory)) {
+                return stop(session, "tool_changed");
+            }
+            AutoToolSwapStackState hand = read(inventory, session.anchorSlot);
+            boolean allowedEmpty = session.initialHandEmpty && session.ledger == null
+                    && hand != null && hand.isEmpty();
+            if (!inventory.isCreativeMode() && !hasLifetime(hand) && !allowedEmpty) {
+                return session.toolPolicy.mode() == MiningToolMode.TOOL_POOL
+                        ? PrepareResult.SKIP_TARGET : stop(session, "tools_exhausted");
+            }
+            return accepted ? PrepareResult.PROCEED : PrepareResult.SKIP_TARGET;
+        } catch (RuntimeException | LinkageError failure) {
             return PrepareResult.SKIP_TARGET;
         }
     }
+
 
     private LocalSession matchingActiveSession(BatchToken token, long serverTick) {
         if (token == null || serverTick < 0L || token.serverTick != serverTick) return null;
@@ -837,16 +1273,39 @@ public final class AutoToolSwapServerBatchService {
                 && session.activeBatchTick == serverTick ? session : null;
     }
 
+    private synchronized void bindPendingAuthorization(PlanStarted event) {
+        if (event.getMiningTools() == null) {
+            return;
+        }
+        PendingAuthorization pending = pendingAuthorizations.get(event.getPlayerUUID());
+        if (pending != null && pending.id == event.getMiningTools().getAuthorizationId() && !pending.bound) {
+            pending.serverRoundId = event.getServerRoundId();
+            pending.generation = event.getGeneration();
+            pending.bound = true;
+        }
+    }
+
     private synchronized void finalizeFromEvent(UUID playerId, long serverRoundId, int generation,
             boolean forced, CloseCause cause) {
+        PendingAuthorization pending = pendingAuthorizations.get(playerId);
+        if (pending != null && (forced || (pending.bound && pending.serverRoundId == serverRoundId
+                && pending.generation == generation))) {
+            pendingAuthorizations.remove(playerId);
+        }
         LocalSession session = sessions.get(playerId);
         if (!forced && (session == null || session.serverRoundId != serverRoundId
-                || session.generation != generation)) return;
-        Object endpoint = null;
-        if (MyMod.playerManager != null) endpoint = MyMod.playerManager.getPlayer(playerId);
-        finalizePlayer(playerId, endpoint, null, cause,
-                Math.max(0L, ChainTickSource.currentServerTick()));
+                || session.generation != generation)) {
+            return;
+        }
+        Object endpoint = MyMod.playerManager == null ? null : MyMod.playerManager.getPlayer(playerId);
+        long tick = Math.max(0L, ChainTickSource.currentServerTick());
+        if (forced) {
+            finalizePlayer(playerId, endpoint, null, cause, tick);
+        } else {
+            finalizeSession(session, endpoint, null, cause, tick);
+        }
     }
+
 
     private PublicationGate publicationGate(UUID playerId) {
         PublicationGate gate = publicationGates.get(playerId);
@@ -877,19 +1336,40 @@ public final class AutoToolSwapServerBatchService {
         }
     }
 
-    private static boolean knownBorrowedLayout(PhysicalLedger ledger,
-            AutoToolSwapStackState anchor, AutoToolSwapStackState carrier) {
-        return ledger != null && anchor != null && carrier != null
-                && (anchor.isEmpty() || ledger.activeBorrowedRole.sameRole(anchor))
-                && ledger.originalAnchorRole.sameRole(carrier);
+    private static Object identity(AutoToolSwapInventoryPort inventory, int slot) {
+        try {
+            return inventory.readStackIdentity(slot);
+        } catch (RuntimeException | LinkageError failure) {
+            return null;
+        }
     }
 
-    private static boolean knownRestoredLayout(PhysicalLedger ledger,
-            AutoToolSwapStackState anchor, AutoToolSwapStackState carrier) {
-        return ledger != null && anchor != null && carrier != null
-                && ledger.originalAnchorRole.sameRole(anchor)
-                && (carrier.isEmpty() || ledger.activeBorrowedRole.sameRole(carrier));
+    private static boolean knownBorrowedLayout(PhysicalLedger ledger, AutoToolSwapInventoryPort inventory) {
+        return ledger != null
+                && matchesStackIdentity(inventory, ledger.anchorSlot, ledger.activeBorrowedIdentity,
+                        ledger.activeBorrowedType, true)
+                && matchesStackIdentity(inventory, ledger.carrierSlot, ledger.originalAnchorIdentity,
+                        ledger.originalAnchorType, false);
     }
+
+    private static boolean knownRestoredLayout(PhysicalLedger ledger, AutoToolSwapInventoryPort inventory) {
+        return ledger != null
+                && matchesStackIdentity(inventory, ledger.anchorSlot, ledger.originalAnchorIdentity,
+                        ledger.originalAnchorType, false)
+                && matchesStackIdentity(inventory, ledger.carrierSlot, ledger.activeBorrowedIdentity,
+                        ledger.activeBorrowedType, true);
+    }
+
+    /** 只冻结 registry 类型，避免把 GT 等工具的正常 damage/subtype 变化当成替换。 */
+    private static String stackType(AutoToolSwapStackState state) {
+        if (state == null || state.isEmpty()) {
+            return null;
+        }
+        String role = state.roleKey();
+        int subtypeSeparator = role.lastIndexOf("@");
+        return subtypeSeparator < 0 ? role : role.substring(0, subtypeSeparator);
+    }
+
 
     private static boolean sameContent(AutoToolSwapStackState left, AutoToolSwapStackState right) {
         return left != null && left.sameContent(right);
@@ -902,8 +1382,24 @@ public final class AutoToolSwapServerBatchService {
     }
 
     private static boolean sameImage(AutoToolSwapStackState[] left, AutoToolSwapStackState[] right) {
+        if (left == null || right == null || left.length != right.length) {
+            return false;
+        }
+        for (int i = 0; i < left.length; i++) {
+            if (!sameContent(left[i], right[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean sameIdentities(Object[] left, Object[] right) {
         if (left == null || right == null || left.length != right.length) return false;
-        for (int i = 0; i < left.length; i++) if (!sameContent(left[i], right[i])) return false;
+        for (int i = 0; i < left.length; i++) {
+            if (left[i] != right[i]) {
+                return false;
+            }
+        }
         return true;
     }
 
@@ -933,6 +1429,47 @@ public final class AutoToolSwapServerBatchService {
         }
     }
 
+    /** 未进入执行的单玩家有界捕获；原始栈实例只在服务端主线程持有。 */
+    private static final class PendingAuthorization {
+        private final long id;
+        private final long capturedTick;
+        private final Object endpoint;
+        private final Object worldIdentity;
+        private final int dimension;
+        private final int anchorSlot;
+        private final Policy policy;
+        private final MiningToolPolicy toolPolicy;
+        private final Object initialHandIdentity;
+        private final boolean initialHandEmpty;
+        private final String initialHandType;
+        private boolean bound;
+        private long serverRoundId;
+        private int generation;
+        private boolean stopNotified;
+
+        private PendingAuthorization(long id, long capturedTick, BatchContext context, Policy policy,
+                MiningToolPolicy toolPolicy, Object initialHandIdentity, boolean initialHandEmpty,
+                String initialHandType) {
+            this.id = id;
+            this.capturedTick = capturedTick;
+            this.endpoint = context.endpoint;
+            this.worldIdentity = context.worldIdentity;
+            this.dimension = context.dimension;
+            this.anchorSlot = context.anchorSlot;
+            this.policy = policy;
+            this.toolPolicy = toolPolicy;
+            this.initialHandIdentity = initialHandIdentity;
+            this.initialHandEmpty = initialHandEmpty;
+            this.initialHandType = initialHandType;
+        }
+
+        private boolean matches(BatchContext context) {
+            return endpoint == context.endpoint && worldIdentity == context.worldIdentity
+                    && dimension == context.dimension && anchorSlot == context.anchorSlot
+                    && (!bound || (serverRoundId == context.serverRoundId && generation == context.generation));
+        }
+    }
+
     /** 单玩家 local session；唯一 physical ledger 字段只存在于本类。 */
     private static final class LocalSession {
         private final UUID playerId;
@@ -943,7 +1480,12 @@ public final class AutoToolSwapServerBatchService {
         private final long serverRoundId;
         private final int anchorSlot;
         private final long ownerEpoch;
+        private final long authorizationId;
+        private final Object initialHandIdentity;
+        private final boolean initialHandEmpty;
+        private final String initialHandType;
         private final Policy policy;
+        private final MiningToolPolicy toolPolicy;
         private long lastBatchEpoch;
         private long activeBatchEpoch;
         private long activeBatchTick;
@@ -951,8 +1493,9 @@ public final class AutoToolSwapServerBatchService {
         private boolean recoveryOnly;
         private boolean conflict;
         private boolean finalizing;
+        private boolean stopNotified;
 
-        private LocalSession(long ownerEpoch, BatchContext context, Policy policy) {
+        private LocalSession(long ownerEpoch, BatchContext context, PendingAuthorization authorization) {
             this.playerId = context.playerId;
             this.endpoint = context.endpoint;
             this.worldIdentity = context.worldIdentity;
@@ -961,7 +1504,12 @@ public final class AutoToolSwapServerBatchService {
             this.serverRoundId = context.serverRoundId;
             this.anchorSlot = context.anchorSlot;
             this.ownerEpoch = ownerEpoch;
-            this.policy = policy;
+            this.authorizationId = authorization.id;
+            this.initialHandIdentity = authorization.initialHandIdentity;
+            this.initialHandEmpty = authorization.initialHandEmpty;
+            this.initialHandType = authorization.initialHandType;
+            this.policy = authorization.policy;
+            this.toolPolicy = authorization.toolPolicy;
         }
 
         private boolean matches(BatchContext context) {
@@ -972,56 +1520,70 @@ public final class AutoToolSwapServerBatchService {
         }
     }
 
-    /** 二槽/三槽/segment/final restore 共用的唯一物理角色账本。 */
+
+    /** 二槽/三槽/segment/final restore 共用的唯一物理实例账本。 */
     private static final class PhysicalLedger {
         private final int anchorSlot;
         private final int carrierSlot;
-        private final AutoToolSwapStackState originalAnchorRole;
-        private final AutoToolSwapStackState activeBorrowedRole;
+        private final Object originalAnchorIdentity;
+        private final Object activeBorrowedIdentity;
+        private final String originalAnchorType;
+        private final String activeBorrowedType;
 
-        private PhysicalLedger(int anchorSlot, int carrierSlot,
-                AutoToolSwapStackState originalAnchorRole,
-                AutoToolSwapStackState activeBorrowedRole) {
+        private PhysicalLedger(int anchorSlot, int carrierSlot, Object originalAnchorIdentity,
+                Object activeBorrowedIdentity, String originalAnchorType, String activeBorrowedType) {
             this.anchorSlot = anchorSlot;
             this.carrierSlot = carrierSlot;
-            this.originalAnchorRole = originalAnchorRole;
-            this.activeBorrowedRole = activeBorrowedRole;
+            this.originalAnchorIdentity = originalAnchorIdentity;
+            this.activeBorrowedIdentity = activeBorrowedIdentity;
+            this.originalAnchorType = originalAnchorType;
+            this.activeBorrowedType = activeBorrowedType;
         }
     }
 
-    /** 一次 mutation 的 immutable pre/post image 与 ledger-after。 */
+    /** mutation 同时冻结内容和实例 pre/post image，异常只按真实布局归类。 */
     private static final class MutationPlan {
         private final int[] slots;
         private final AutoToolSwapStackState[] pre;
         private final AutoToolSwapStackState[] post;
+        private final Object[] preIdentities;
+        private final Object[] postIdentities;
         private final boolean rotation;
         private final PhysicalLedger ledgerAfter;
 
-        private MutationPlan(int[] slots, AutoToolSwapStackState[] pre,
-                AutoToolSwapStackState[] post, boolean rotation, PhysicalLedger ledgerAfter) {
+        private MutationPlan(int[] slots, AutoToolSwapStackState[] pre, AutoToolSwapStackState[] post,
+                Object[] preIdentities, Object[] postIdentities, boolean rotation, PhysicalLedger ledgerAfter) {
             this.slots = slots;
             this.pre = pre;
             this.post = post;
+            this.preIdentities = preIdentities;
+            this.postIdentities = postIdentities;
             this.rotation = rotation;
             this.ledgerAfter = ledgerAfter;
         }
 
         private static MutationPlan swap(int first, int second, AutoToolSwapStackState firstState,
-                AutoToolSwapStackState secondState, PhysicalLedger ledgerAfter) {
+                AutoToolSwapStackState secondState, PhysicalLedger ledgerAfter, Object firstIdentity,
+                Object secondIdentity) {
             return new MutationPlan(new int[] { first, second },
                     new AutoToolSwapStackState[] { firstState, secondState },
-                    new AutoToolSwapStackState[] { secondState, firstState }, false, ledgerAfter);
+                    new AutoToolSwapStackState[] { secondState, firstState },
+                    new Object[] { firstIdentity, secondIdentity },
+                    new Object[] { secondIdentity, firstIdentity }, false, ledgerAfter);
         }
 
         private static MutationPlan rotate(int anchor, int oldCarrier, int nextCarrier,
                 AutoToolSwapStackState anchorState, AutoToolSwapStackState oldCarrierState,
-                AutoToolSwapStackState nextCarrierState, PhysicalLedger ledgerAfter) {
+                AutoToolSwapStackState nextCarrierState, PhysicalLedger ledgerAfter, Object anchorIdentity,
+                Object oldCarrierIdentity, Object nextCarrierIdentity) {
             return new MutationPlan(new int[] { anchor, oldCarrier, nextCarrier },
                     new AutoToolSwapStackState[] { anchorState, oldCarrierState, nextCarrierState },
                     new AutoToolSwapStackState[] { nextCarrierState, anchorState, oldCarrierState },
-                    true, ledgerAfter);
+                    new Object[] { anchorIdentity, oldCarrierIdentity, nextCarrierIdentity },
+                    new Object[] { nextCarrierIdentity, anchorIdentity, oldCarrierIdentity }, true, ledgerAfter);
         }
     }
+
 
     /** publication 与 mutation owner 解耦的无权 tombstone。 */
     private static final class PublicationGate {

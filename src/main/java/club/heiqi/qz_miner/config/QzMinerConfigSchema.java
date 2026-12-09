@@ -10,6 +10,7 @@ import club.heiqi.uilib.ui.config.ConfigCodecs;
 import club.heiqi.uilib.ui.config.ConfigKey;
 import club.heiqi.uilib.ui.config.ConfigSchema;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
+import club.heiqi.qz_miner.toolswap.MiningToolMode;
 
 /** 静态复用类型键声明，ConfigDocument 按键实例身份关联取值。 */
 public final class QzMinerConfigSchema {
@@ -75,7 +76,15 @@ public final class QzMinerConfigSchema {
             choice("client.tunnelDirectionSource", QzMinerConfigDefaults.CLIENT_TUNNEL_DIRECTION_SOURCE, TunnelDirectionSource.ids()).withComment("look_direction 按视线主轴；hit_face 按命中面向方块内部");
 
     public static final ConfigKey<Boolean> AUTO_TOOL_SWAP_ENABLED =
-            new ConfigKey<Boolean>("client.autoToolSwapEnabled", ConfigCodecs.BOOLEAN, Boolean.valueOf(QzMinerConfigDefaults.CLIENT_AUTO_TOOL_SWAP_ENABLED)).withComment("是否启用自动工具换位；关闭时安全还原已有换位");
+            new ConfigKey<Boolean>("client.autoToolSwapEnabled", ConfigCodecs.BOOLEAN, Boolean.valueOf(QzMinerConfigDefaults.CLIENT_AUTO_TOOL_SWAP_ENABLED)).withComment("服务端是否允许玩家使用显式工具池；关闭时有效策略收紧为 held_only");
+
+    public static final ConfigKey<String> MINING_TOOL_MODE =
+            choice("client.miningToolMode", QzMinerConfigDefaults.CLIENT_MINING_TOOL_MODE, MiningToolMode.ids())
+                    .withComment("本轮工具授权：held_only 锁定起始手持工具；tool_pool 额外允许显式工具池");
+
+    public static final ConfigKey<List<String>> MINING_TOOL_POOL_SELECTORS =
+            new ConfigKey<List<String>>("client.miningToolPoolSelectors", ConfigCodecs.STRING_LIST, Collections.<String>emptyList())
+                    .withComment("玩家显式工具池：namespace:path@subtype、namespace:path@* 或 ore:name；空池仅使用本轮手持工具");
 
     public static final ConfigKey<List<String>> AUTO_TOOL_PRIORITY_SELECTORS =
             new ConfigKey<List<String>>("client.autoToolPrioritySelectors", ConfigCodecs.STRING_LIST, Collections.<String>emptyList()).withComment("有序工具选择器：namespace:path@subtype、namespace:path@* 或 ore:name");
@@ -239,6 +248,8 @@ public final class QzMinerConfigSchema {
             HARVEST_EXHAUSTION_PER_BLOCK,
             CLIENT_ENABLE_PREVIEW_RENDER,
             TUNNEL_DIRECTION_SOURCE,
+            MINING_TOOL_MODE,
+            MINING_TOOL_POOL_SELECTORS,
             AUTO_TOOL_SWAP_ENABLED,
             AUTO_TOOL_PRIORITY_SELECTORS,
             CLIENT_PREVIEW_MAX_RADIUS,

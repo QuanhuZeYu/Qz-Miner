@@ -182,14 +182,19 @@ public final class ChainPlanningRuntimeFactory {
         return capabilitySnapshot == null ? null : ChainHarvestRules.planningEvaluator(capabilitySnapshot);
     }
 
-    /** server 兼容入口与 preview 均只在调用主线程为 CHAIN 捕获完整能力并集。 */
+    /** 优先复用动作快照；缺失授权的内部兼容入口只按手持能力规划。 */
     private static PlanningToolCapabilitySnapshot captureToolCapabilitiesForMode(EntityPlayer player,
             ChainSession session) {
         ChainMode mode = session == null || session.getRequest() == null
                 ? null : session.getRequest().getMode();
-        return usesFrozenToolCapabilities(mode)
-                ? PlanningToolCapabilitySnapshot.capture(player, Config.autoToolPrioritySelectors, true)
-                : null;
+        if (!usesFrozenToolCapabilities(mode)) {
+            return null;
+        }
+        MiningToolSnapshot tools = session.getRequest().getMiningTools();
+        return tools == null
+                ? PlanningToolCapabilitySnapshot.capture(player, java.util.Collections.emptyList(),
+                        club.heiqi.qz_miner.toolswap.MiningToolPolicy.heldOnly())
+                : tools.getCapabilities();
     }
 
     /** 为所有正式采掘 matcher 返回绑定同一 round 诊断上下文的不可变副本。 */

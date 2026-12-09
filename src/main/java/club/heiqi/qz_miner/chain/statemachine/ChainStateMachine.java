@@ -124,8 +124,12 @@ public class ChainStateMachine {
                     event.getX(), event.getY(), event.getZ(),
                     event.getDimensionId(), event.getSideHit(),
                     0.0F, 0.0F, 0.0F,
-                    event.getSeedBlock(), event.getSeedMeta(), event.getSeedTileIdentity()));
+                    event.getSeedBlock(), event.getSeedMeta(), event.getSeedTileIdentity(), event.getMiningTools()));
         } else {
+            if (event.getMiningTools() != null && MyMod.autoToolSwapServerBatchService != null) {
+                MyMod.autoToolSwapServerBatchService.discardAuthorization(
+                        event.getPlayerUUID(), event.getMiningTools().getAuthorizationId());
+            }
             logIllegalDrop(event, slot.phase, ChainPhase.PLANNING);
         }
     }

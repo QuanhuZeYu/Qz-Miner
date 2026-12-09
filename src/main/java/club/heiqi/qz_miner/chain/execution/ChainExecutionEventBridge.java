@@ -142,6 +142,9 @@ public class ChainExecutionEventBridge {
 
         // 规划完成且队列已空时立即收尾。
         if (context.isCompleted()) {
+            if (event.getTotalTargets() == 0) {
+                checkEmptyPlanTools(context);
+            }
             publishExecutionFinishedWithCleanup(context, "empty-plan");
             registry.remove(playerUUID, gen, context.getServerRoundId());
             return;
@@ -149,6 +152,22 @@ public class ChainExecutionEventBridge {
 
         // 观察完成时同步确认掉落窗口，目标交由后续 tick 回调消费。
         setExecutionWindow(playerUUID, true, "plan-completed");
+    }
+
+    /** 空规划没有逐目标准备阶段，收尾前仍需兑现首块耗尽或换手的单次提示。 */
+    private void checkEmptyPlanTools(ChainExecutionContext context) {
+        ChainSession session = context.getSession();
+        AutoToolSwapServerBatchService tools = MyMod.autoToolSwapServerBatchService;
+        if (!usesLocalToolSwap(session) || tools == null || session.getRequest().getMiningTools() == null
+                || MyMod.playerManager == null) {
+            return;
+        }
+        Object player = MyMod.playerManager.getPlayer(context.getPlayerUUID());
+        if (player instanceof EntityPlayerMP) {
+            tools.checkAuthorizationHealth((EntityPlayerMP) player, context.getServerRoundId(),
+                    context.getGeneration(), ChainTickSource.currentServerTick(),
+                    session.getRequest().getMiningTools().getAuthorizationId());
+        }
     }
 
     /** 服务端 tick 的 START 阶段在共享预算内消费活跃上下文，完成后发布收尾事件。 */
@@ -294,12 +313,14 @@ public class ChainExecutionEventBridge {
         final ChainActionExecutor ordinaryExecutor = actionExecutor;
         final long ordinaryTick = Math.max(0L, ChainTickSource.currentServerTick());
         final BatchToken batchToken = localToolSwap == null ? null
-                : localToolSwap.beginOrdinaryBatch(ordinaryPlayer, context.getServerRoundId(), gen, ordinaryTick);
+                : localToolSwap.beginOrdinaryBatch(ordinaryPlayer, context.getServerRoundId(), gen, ordinaryTick,
+                        ordinarySession.getRequest().getMiningTools() == null ? 0L
+                                : ordinarySession.getRequest().getMiningTools().getAuthorizationId());
         OrdinaryTickResult tickResult = consumeOrdinaryTargets(context, timeBudget::hasTimeLeft,
                 new OrdinaryTargetGate() {
                     @Override
                     public PrepareResult prepareTarget(ChainTarget target) {
-                        return localToolSwap == null ? PrepareResult.PROCEED
+                        return localToolSwap == null ? PrepareResult.STOP
                                 : batchToken == null ? PrepareResult.STOP
                                 : localToolSwap.prepareTarget(batchToken, target, ordinaryTick);
                     }
@@ -368,6 +389,9 @@ public class ChainExecutionEventBridge {
         finishOrdinaryProgress(context, tickResult);
         BatchOutcome outcome = tickResult.isStopped() ? BatchOutcome.STOPPED
                 : context.isCompleted() ? BatchOutcome.FINISHED : BatchOutcome.CONTINUE;
+        if (outcome == BatchOutcome.FINISHED && context.getPlanningConfirmedCount() == 0) {
+            checkEmptyPlanTools(context);
+        }
         if (localToolSwap != null) {
             if (token != null) {
                 localToolSwap.endOrdinaryBatch(token, outcome, serverTick);
@@ -378,7 +402,7 @@ public class ChainExecutionEventBridge {
         }
         if (tickResult.isStopped()) {
             stopOrdinaryPlanning(context);
-        } else if (context.isCompleted()) {
+        } else if (outcome == BatchOutcome.FINISHED) {
             publishExecutionFinishedWithCleanup(context, "executor-consumed-all-targets");
             registry.remove(context.getPlayerUUID(), context.getGeneration(), context.getServerRoundId());
         }

@@ -10,6 +10,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.chain.selection.CuboidSelection;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupRuleSet;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 
 /**
  * 服务端玩家连锁状态。
@@ -27,6 +28,9 @@ public class ChainPlayerState extends AbstractChainModeState {
     private volatile int requestedChainRadius = -1;
     private volatile int requestedChainMaxBlocks = -1;
     private volatile TunnelDirectionSource acceptedTunnelDirectionSource = TunnelDirectionSource.legacyDefault();
+    private volatile MiningToolPolicy requestedMiningToolPolicy = MiningToolPolicy.heldOnly();
+    private volatile MiningToolPolicy acceptedMiningToolPolicy = MiningToolPolicy.heldOnly();
+    private volatile long acceptedMiningToolPolicyRevision;
     private volatile PendingTunnelHit pendingTunnelHit;
     private volatile ObjectGroupRuleSet objectGroupRules = ObjectGroupRuleSet.EMPTY;
     private volatile long objectGroupRevision;
@@ -67,6 +71,7 @@ public class ChainPlayerState extends AbstractChainModeState {
         setChainKeyPressed(false);
         seedDropCaptureArmed = false;
         clearObjectGroupRules();
+        resetAcceptedMiningToolPolicy();
         clearCuboidSelection();
         pendingRemoval = true;
     }
@@ -239,6 +244,47 @@ public class ChainPlayerState extends AbstractChainModeState {
     /** 玩家连接生命周期清理时回落 legacy LOOK。 */
     public void resetAcceptedTunnelDirectionSource() {
         acceptedTunnelDirectionSource = TunnelDirectionSource.legacyDefault();
+    }
+
+    /** 规划与执行只消费服务端确认后的有效授权。 */
+    public MiningToolPolicy getAcceptedMiningToolPolicy() {
+        return acceptedMiningToolPolicy;
+    }
+
+    public void setAcceptedMiningToolPolicy(MiningToolPolicy policy) {
+        if (policy == null) {
+            throw new IllegalArgumentException("已确认工具策略不能为空");
+        }
+        acceptedMiningToolPolicy = policy;
+    }
+
+    /** 保存玩家请求，以便服务器上限变化时重新收窄。 */
+    public void setRequestedMiningToolPolicy(MiningToolPolicy policy) {
+        if (policy == null) {
+            throw new IllegalArgumentException("请求工具策略不能为空");
+        }
+        requestedMiningToolPolicy = policy;
+    }
+
+    public MiningToolPolicy resolveMiningToolPolicy(boolean serverAllowsPool) {
+        return requestedMiningToolPolicy.restrictToServer(serverAllowsPool);
+    }
+
+    public long getAcceptedMiningToolPolicyRevision() {
+        return acceptedMiningToolPolicyRevision;
+    }
+
+    public void setAcceptedMiningToolPolicyRevision(long revision) {
+        if (revision < 0L) {
+            throw new IllegalArgumentException("工具策略 revision 必须非负");
+        }
+        acceptedMiningToolPolicyRevision = revision;
+    }
+
+    public void resetAcceptedMiningToolPolicy() {
+        requestedMiningToolPolicy = MiningToolPolicy.heldOnly();
+        acceptedMiningToolPolicy = MiningToolPolicy.heldOnly();
+        acceptedMiningToolPolicyRevision = 0L;
     }
 
     /** 服务端主线程原子发布已接受的半径、上限与方向来源。 */

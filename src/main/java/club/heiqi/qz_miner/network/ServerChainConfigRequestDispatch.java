@@ -9,6 +9,9 @@ import club.heiqi.qz_miner.Config;
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
+import club.heiqi.qz_miner.chain.eventbus.ChainTickSource;
+import club.heiqi.qz_miner.chain.eventbus.event.LifecycleCleanup;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import club.heiqi.qz_miner.network.ServerChainConfigRequestValidator.Result;
 import club.heiqi.qz_miner.thread.KeyedLatestTaskLane;
 import club.heiqi.qz_miner.thread.ServerMainThreadDispatcher;
@@ -149,6 +152,10 @@ public final class ServerChainConfigRequestDispatch {
 
         /** @return 服务端目标数上限 */
         int chainMaxBlocks();
+
+        default boolean miningToolPoolEnabled() {
+            return true;
+        }
     }
 
     /** 校验通过后的状态写入边界。 */
@@ -164,6 +171,11 @@ public final class ServerChainConfigRequestDispatch {
     /** v2 三字段原子写入边界。 */
     public interface AcceptedStateWriter {
         void write(UUID uuid, int radius, int maxBlocks, TunnelDirectionSource source);
+    }
+
+    public interface MiningToolStateWriter {
+        void write(UUID uuid, int radius, int maxBlocks, TunnelDirectionSource source,
+                MiningToolPolicy requestedPolicy, MiningToolPolicy effectivePolicy);
     }
 
     /** 成功接受后的即时 S2C ACK 边界。 */
@@ -192,6 +204,16 @@ public final class ServerChainConfigRequestDispatch {
     public static boolean submit(
             EntityPlayerMP player, int requestedChainRadius, int requestedChainMaxBlocks,
             int protocolVersion, int tunnelDirectionCode, boolean rawValid) {
+        return submit(player, requestedChainRadius, requestedChainMaxBlocks,
+                protocolVersion, tunnelDirectionCode, rawValid,
+                MiningToolPolicyWireConfig.fromPolicy(MiningToolPolicy.heldOnly()));
+    }
+
+    /** 完整配置提交进入现有 keyed lane，主线程一次发布并 ACK。 */
+    public static boolean submit(
+            EntityPlayerMP player, int requestedChainRadius, int requestedChainMaxBlocks,
+            int protocolVersion, int tunnelDirectionCode, boolean rawValid,
+            MiningToolPolicyWireConfig toolPolicy) {
         if (player == null) {
             return false;
         }
@@ -203,6 +225,7 @@ public final class ServerChainConfigRequestDispatch {
                 protocolVersion,
                 tunnelDirectionCode,
                 rawValid,
+                toolPolicy,
                 new KeyedDispatcher() {
                     @Override
                     public boolean tryRunLatest(Object key, Runnable task) {
@@ -228,15 +251,32 @@ public final class ServerChainConfigRequestDispatch {
                     public int chainMaxBlocks() {
                         return Config.chainMaxBlocks;
                     }
-                },
-                new AcceptedStateWriter() {
+
                     @Override
-                    public void write(UUID uuid, int radius, int maxBlocks, TunnelDirectionSource source) {
+                    public boolean miningToolPoolEnabled() {
+                        return Config.serverAutoToolSwapEnabled;
+                    }
+                },
+                new MiningToolStateWriter() {
+                    @Override
+                    public void write(UUID uuid, int radius, int maxBlocks, TunnelDirectionSource source,
+                            MiningToolPolicy requestedPolicy, MiningToolPolicy effectivePolicy) {
                         if (MyMod.chainStateService == null) {
                             return;
                         }
                         ChainPlayerState state = MyMod.chainStateService.getOrCreatePlayerState(uuid);
+                        long revision = protocolVersion == PacketChainConfigRequest.PROTOCOL_VERSION
+                                ? toolPolicy.revision() : 0L;
+                        if (revision < state.getAcceptedMiningToolPolicyRevision()) {
+                            return;
+                        }
+                        if (!effectivePolicy.equals(state.getAcceptedMiningToolPolicy())) {
+                            cancelCurrentRound(uuid);
+                        }
                         state.setAcceptedChainConfig(radius, maxBlocks, source);
+                        state.setRequestedMiningToolPolicy(requestedPolicy);
+                        state.setAcceptedMiningToolPolicy(effectivePolicy);
+                        state.setAcceptedMiningToolPolicyRevision(revision);
                     }
                 },
                 new Acknowledgement() {
@@ -299,6 +339,28 @@ public final class ServerChainConfigRequestDispatch {
             final int protocolVersion, final int tunnelDirectionCode, final boolean rawValid,
             KeyedDispatcher dispatcher, final PlayerLookup lookup, final ConfigCaps caps,
             final AcceptedStateWriter writer, final Acknowledgement acknowledgement) {
+        if (writer == null) {
+            return false;
+        }
+        return submit(uuid, playerEndpoint, requestedChainRadius, requestedChainMaxBlocks,
+                protocolVersion, tunnelDirectionCode, rawValid,
+                MiningToolPolicyWireConfig.fromPolicy(MiningToolPolicy.heldOnly()),
+                dispatcher, lookup, caps, new MiningToolStateWriter() {
+                    @Override
+                    public void write(UUID playerId, int radius, int maxBlocks, TunnelDirectionSource source,
+                            MiningToolPolicy requestedPolicy, MiningToolPolicy effectivePolicy) {
+                        writer.write(playerId, radius, maxBlocks, source);
+                    }
+                }, acknowledgement);
+    }
+
+    public static boolean submit(
+            final UUID uuid, final Object playerEndpoint,
+            final int requestedChainRadius, final int requestedChainMaxBlocks,
+            final int protocolVersion, final int tunnelDirectionCode, final boolean rawValid,
+            final MiningToolPolicyWireConfig toolPolicy,
+            KeyedDispatcher dispatcher, final PlayerLookup lookup, final ConfigCaps caps,
+            final MiningToolStateWriter writer, final Acknowledgement acknowledgement) {
         if (uuid == null || playerEndpoint == null || dispatcher == null
                 || lookup == null || caps == null || writer == null || acknowledgement == null) {
             return false;
@@ -309,7 +371,7 @@ public final class ServerChainConfigRequestDispatch {
             @Override
             public void run() {
                 consume(uuid, weakEndpoint, requestedChainRadius, requestedChainMaxBlocks,
-                        protocolVersion, tunnelDirectionCode, rawValid,
+                        protocolVersion, tunnelDirectionCode, rawValid, toolPolicy,
                         lookup, caps, writer, acknowledgement);
             }
         });
@@ -328,9 +390,10 @@ public final class ServerChainConfigRequestDispatch {
             int protocolVersion,
             int tunnelDirectionCode,
             boolean rawValid,
+            MiningToolPolicyWireConfig toolPolicy,
             PlayerLookup lookup,
             ConfigCaps caps,
-            AcceptedStateWriter writer,
+            MiningToolStateWriter writer,
             Acknowledgement acknowledgement) {
         Object captured = weakEndpoint.get();
         if (captured == null) {
@@ -349,13 +412,23 @@ public final class ServerChainConfigRequestDispatch {
                 caps.chainMaxBlocks(),
                 protocolVersion,
                 tunnelDirectionCode,
-                rawValid);
+                rawValid, toolPolicy, caps.miningToolPoolEnabled());
         if (!validated.accepted) {
             noteInvalid();
             return;
         }
-        writer.write(uuid, validated.radius, validated.maxBlocks, validated.tunnelDirectionSource);
+        writer.write(uuid, validated.radius, validated.maxBlocks, validated.tunnelDirectionSource,
+                validated.requestedMiningToolPolicy, validated.miningToolPolicy);
         acknowledgement.acknowledge(uuid);
+    }
+
+    /** 策略变更沿既有协作收尾，保留在线槽位与持续按键电平。 */
+    public static void cancelCurrentRound(UUID uuid) {
+        if (MyMod.chainEventBus != null) {
+            MyMod.chainEventBus.publish(new LifecycleCleanup(
+                    uuid, 0, ChainTickSource.currentServerTick(), ChainTickSource.nowNanos(),
+                    "mining-tool-policy-changed", true, false));
+        }
     }
 
     private static void noteInvalid() {

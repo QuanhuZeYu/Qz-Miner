@@ -236,11 +236,13 @@ public class KeyListener {
             return;
         }
 
-        ValidatedSnapshot snapshot = ConfigBootstrap.currentValidatedSnapshot();
+        club.heiqi.qz_miner.config.CommittedSnapshot committed = ConfigBootstrap.currentCommittedSnapshot();
+        ValidatedSnapshot snapshot = committed.snapshot;
         MyMod.chainStateService.setClientRequestedChainConfig(snapshot.chainRadius, snapshot.chainMaxBlocks);
+        MyMod.chainStateService.getClientState().registerMiningToolPolicyRequest(committed.epoch);
         MyMod.networkMain.network.sendToServer(new PacketChainConfigRequest(
             MyMod.chainStateService.getClientState().getRequestedChainRadius(),
             MyMod.chainStateService.getClientState().getRequestedChainMaxBlocks(),
-            snapshot.tunnelDirectionSource));
+            snapshot.tunnelDirectionSource, snapshot.miningToolPolicy, committed.epoch));
     }
 }

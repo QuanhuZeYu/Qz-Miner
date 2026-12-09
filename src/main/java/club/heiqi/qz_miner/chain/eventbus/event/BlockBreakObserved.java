@@ -3,6 +3,7 @@ package club.heiqi.qz_miner.chain.eventbus.event;
 import java.util.UUID;
 
 import club.heiqi.qz_miner.chain.eventbus.ChainEvent;
+import club.heiqi.qz_miner.chain.planner.MiningToolSnapshot;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
 import net.minecraft.block.Block;
 
@@ -27,6 +28,7 @@ public final class BlockBreakObserved extends ChainEvent {
     private final int seedMeta;
     /** 破坏时刻在服务端主线程捕获的不可变 TileEntity 身份。 */
     private final TileIdentityToken seedTileIdentity;
+    private final MiningToolSnapshot miningTools;
 
     /**
      * @param playerUUID     触发玩家
@@ -68,6 +70,14 @@ public final class BlockBreakObserved extends ChainEvent {
     public BlockBreakObserved(UUID playerUUID, long serverRoundId, int generation, long serverTick, long timestampNanos,
                                int x, int y, int z, int dimensionId, int sideHit,
                                Block seedBlock, int seedMeta, TileIdentityToken seedTileIdentity) {
+        this(playerUUID, serverRoundId, generation, serverTick, timestampNanos,
+                x, y, z, dimensionId, sideHit, seedBlock, seedMeta, seedTileIdentity, null);
+    }
+
+    /** 破坏前冻结的工具快照随种子一起进入本轮。 */
+    public BlockBreakObserved(UUID playerUUID, long serverRoundId, int generation, long serverTick, long timestampNanos,
+            int x, int y, int z, int dimensionId, int sideHit, Block seedBlock, int seedMeta,
+            TileIdentityToken seedTileIdentity, MiningToolSnapshot miningTools) {
         super(playerUUID, serverRoundId, generation, serverTick, timestampNanos);
         this.x = x;
         this.y = y;
@@ -77,6 +87,7 @@ public final class BlockBreakObserved extends ChainEvent {
         this.seedBlock = seedBlock;
         this.seedMeta = seedMeta;
         this.seedTileIdentity = seedTileIdentity == null ? TileIdentityToken.unresolved() : seedTileIdentity;
+        this.miningTools = miningTools;
     }
 
     /** @return 坐标 X */
@@ -95,4 +106,8 @@ public final class BlockBreakObserved extends ChainEvent {
     public int getSeedMeta() { return seedMeta; }
     /** @return 破坏时刻捕获的不可变 TileEntity 身份；旧构造器固定为 UNRESOLVED */
     public TileIdentityToken getSeedTileIdentity() { return seedTileIdentity; }
+
+    public MiningToolSnapshot getMiningTools() {
+        return miningTools;
+    }
 }

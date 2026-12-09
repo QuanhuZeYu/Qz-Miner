@@ -70,7 +70,10 @@ public class ChainConfigProjectionBridge {
                 ? club.heiqi.qz_miner.chain.planner.TunnelDirectionSource.legacyDefault()
                 : state.getAcceptedTunnelDirectionSource();
         PacketChainConfigSync packet = new PacketChainConfigSync(
-                acceptedRadius, acceptedMaxBlocks, matchedTargetCount, source);
+                acceptedRadius, acceptedMaxBlocks, matchedTargetCount, source, state == null
+                        ? club.heiqi.qz_miner.toolswap.MiningToolPolicy.heldOnly()
+                        : state.getAcceptedMiningToolPolicy(),
+                state == null ? 0L : state.getAcceptedMiningToolPolicyRevision());
         MyMod.networkMain.network.sendTo(packet, (EntityPlayerMP) player);
     }
 }

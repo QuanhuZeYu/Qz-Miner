@@ -1,6 +1,7 @@
 package club.heiqi.qz_miner.toolswap.server;
 
 import club.heiqi.qz_miner.toolswap.minecraft.AutoToolSwapStackStateFactory;
+import club.heiqi.qz_miner.toolswap.ToolHarvestEligibility;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapProtocol;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapStackState;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -64,6 +65,21 @@ public final class MinecraftAutoToolSwapInventoryPort implements AutoToolSwapInv
     public AutoToolSwapStackState readInventorySlot(int inventorySlot) {
         requireInventorySlot(inventorySlot);
         return AutoToolSwapStackStateFactory.capture(player.inventory.mainInventory[inventorySlot]);
+    }
+
+    @Override
+    public Object readStackIdentity(int inventorySlot) {
+        requireInventorySlot(inventorySlot);
+        return player.inventory.mainInventory[inventorySlot];
+    }
+
+    @Override
+    public boolean isStackConsumed(Object stackIdentity) {
+        if (!(stackIdentity instanceof ItemStack)) {
+            return false;
+        }
+        ItemStack stack = (ItemStack) stackIdentity;
+        return stack.stackSize <= 0 || ToolHarvestEligibility.remainingDurability(stack) <= 0;
     }
 
     /**

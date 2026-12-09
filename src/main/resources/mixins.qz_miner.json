@@ -18,6 +18,7 @@
     "MixinBlockBaseOreLegacy"
   ],
   "client": [
+    "client.MixinNetHandlerPlayClientInventory",
     "client.MixinPlayerControllerMPToolSwap",
     "client.MixinRenderGlobalVanillaHighlight"
   ],

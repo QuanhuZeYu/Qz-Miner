@@ -1,6 +1,7 @@
 package club.heiqi.qz_miner.config;
 
 import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
+import club.heiqi.qz_miner.toolswap.MiningToolMode;
 
 /** Schema、Config 初值和旧配置导入共用的默认值来源；HUD 默认值直接取类型键声明。 */
 public final class QzMinerConfigDefaults {
@@ -18,6 +19,7 @@ public final class QzMinerConfigDefaults {
     public static final boolean ENABLE_FORTUNE_FOR_PLACED_ORE = false;
     public static final boolean CLIENT_ENABLE_PREVIEW_RENDER = true;
     public static final String CLIENT_TUNNEL_DIRECTION_SOURCE = "look_direction";
+    public static final String CLIENT_MINING_TOOL_MODE = MiningToolMode.HELD_ONLY.id();
     public static final boolean CLIENT_AUTO_TOOL_SWAP_ENABLED = true;
     public static final int CLIENT_PREVIEW_MAX_RADIUS = 16;
     public static final int CLIENT_PREVIEW_MAX_TARGETS = 1024;
@@ -152,6 +154,8 @@ public final class QzMinerConfigDefaults {
                 Double.valueOf(HARVEST_EXHAUSTION_PER_BLOCK));
         target.put("client.clientEnablePreviewRender", Boolean.valueOf(CLIENT_ENABLE_PREVIEW_RENDER));
         target.put("client.tunnelDirectionSource", CLIENT_TUNNEL_DIRECTION_SOURCE);
+        target.put("client.miningToolMode", CLIENT_MINING_TOOL_MODE);
+        target.put("client.miningToolPoolSelectors", java.util.Collections.<String>emptyList());
         target.put("client.autoToolSwapEnabled", Boolean.valueOf(CLIENT_AUTO_TOOL_SWAP_ENABLED));
         target.put("client.autoToolPrioritySelectors", java.util.Collections.<String>emptyList());
         target.put("client.clientPreviewMaxRadius", Double.valueOf(CLIENT_PREVIEW_MAX_RADIUS));

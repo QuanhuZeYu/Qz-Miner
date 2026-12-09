@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import club.heiqi.qz_miner.toolswap.ToolCandidate;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import club.heiqi.qz_miner.toolswap.ToolCandidateOrder;
 import club.heiqi.qz_miner.toolswap.ToolHarvestEligibility;
 import club.heiqi.qz_miner.toolswap.ToolSelector;
@@ -28,17 +29,19 @@ public final class PlanningToolCapabilitySnapshot {
     private final boolean creative;
     private final ItemStack currentHand;
     private final List<ItemStack> inventoryTools;
+    private final boolean emptyHandAllowed;
 
     private PlanningToolCapabilitySnapshot(boolean creative, ItemStack currentHand,
             List<ItemStack> inventoryTools) {
         this.creative = creative;
         this.currentHand = copy(currentHand);
+        this.emptyHandAllowed = currentHand == null;
         List<ItemStack> frozen = new ArrayList<ItemStack>(inventoryTools.size());
         for (ItemStack stack : inventoryTools) frozen.add(copy(stack));
         this.inventoryTools = Collections.unmodifiableList(frozen);
     }
 
-    /** 在主线程捕获玩家当前手持、selector 排序后的全部背包栈和空手虚拟候选。 */
+    /** 内部兼容捕获入口；生产规划应传入本轮授权策略。 */
     public static PlanningToolCapabilitySnapshot capture(EntityPlayer player,
             List<ToolSelector> selectors, boolean includeInventoryTools) {
         if (player == null || player.inventory == null || player.inventory.mainInventory == null) {
@@ -48,9 +51,26 @@ public final class PlanningToolCapabilitySnapshot {
                 player.capabilities.isCreativeMode, selectors, includeInventoryTools);
     }
 
+    /** 主线程按同一轮次授权冻结能力，默认手持模式只复制起始工具。 */
+    public static PlanningToolCapabilitySnapshot capture(EntityPlayer player,
+            List<ToolSelector> selectors, MiningToolPolicy policy) {
+        if (player == null || player.inventory == null) {
+            return new PlanningToolCapabilitySnapshot(false, null, Collections.<ItemStack>emptyList());
+        }
+        MiningToolPolicy effective = policy == null ? MiningToolPolicy.heldOnly() : policy;
+        return capture(player.inventory.mainInventory, player.inventory.currentItem,
+                player.capabilities.isCreativeMode, selectors,
+                effective.mode() == club.heiqi.qz_miner.toolswap.MiningToolMode.TOOL_POOL, effective);
+    }
+
     /** 数组入口用于证明捕获后与原库存变化隔离。 */
     static PlanningToolCapabilitySnapshot capture(ItemStack[] inventory, int selectedSlot,
             boolean creative, List<ToolSelector> selectors, boolean includeInventoryTools) {
+        return capture(inventory, selectedSlot, creative, selectors, includeInventoryTools, null);
+    }
+
+    private static PlanningToolCapabilitySnapshot capture(ItemStack[] inventory, int selectedSlot,
+            boolean creative, List<ToolSelector> selectors, boolean includeInventoryTools, MiningToolPolicy policy) {
         ItemStack held = validSlot(inventory, selectedSlot) ? inventory[selectedSlot] : null;
         if (!includeInventoryTools || inventory == null) {
             return new PlanningToolCapabilitySnapshot(creative, held, Collections.<ItemStack>emptyList());
@@ -61,10 +81,9 @@ public final class PlanningToolCapabilitySnapshot {
         int limit = Math.min(36, inventory.length);
         for (int slot = 0; slot < limit; slot++) {
             if (slot == selectedSlot || inventory[slot] == null || inventory[slot].getItem() == null) continue;
-            ItemStack frozen = copy(inventory[slot]);
-            ToolCandidate identity = ToolHarvestEligibility.snapshotIdentity(slot, frozen);
-            if (identity != null) {
-                copiesBySlot.put(Integer.valueOf(slot), frozen);
+            ToolCandidate identity = ToolHarvestEligibility.snapshotIdentity(slot, inventory[slot]);
+            if (identity != null && (policy == null || policy.allowsInventoryTool(identity))) {
+                copiesBySlot.put(Integer.valueOf(slot), copy(inventory[slot]));
                 identities.add(identity);
             }
         }
@@ -84,7 +103,7 @@ public final class PlanningToolCapabilitySnapshot {
         return new PlanningToolCapabilitySnapshot(creative, currentHand, orderedInventoryTools);
     }
 
-    /** 按当前手持、背包全部可用工具、空手的顺序选择首个冻结能力。 */
+    /** 按起始手持和已授权工具池匹配；只有主动空手起始才能使用空手能力。 */
     public MatchKind select(Block target, int metadata) {
         if (target == null) return MatchKind.NONE;
         if (creative) return MatchKind.CURRENT_HAND;
@@ -96,7 +115,7 @@ public final class PlanningToolCapabilitySnapshot {
                 return MatchKind.INVENTORY_TOOL;
             }
         }
-        return ToolHarvestEligibility.canHarvestWithEmptyHand(target, metadata)
+        return emptyHandAllowed && ToolHarvestEligibility.canHarvestWithEmptyHand(target, metadata)
                 ? MatchKind.EMPTY_HAND : MatchKind.NONE;
     }
 

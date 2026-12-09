@@ -8,10 +8,13 @@ import club.heiqi.uilib.ui.config.ConfigDocument;
 import club.heiqi.uilib.ui.config.ConfigException;
 import club.heiqi.uilib.ui.config.ConfigKey;
 import club.heiqi.qz_miner.network.ObjectGroupWireConfig;
+import club.heiqi.qz_miner.network.MiningToolPolicyWireConfig;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupParser;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupRuleSet;
 import club.heiqi.qz_miner.toolswap.ToolSelector;
 import club.heiqi.qz_miner.toolswap.ToolSelectorParser;
+import club.heiqi.qz_miner.toolswap.MiningToolMode;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 
 /** 文档自身校验类型与范围；此处只解析业务规则并检查跨键约束，不修改文档。 */
@@ -27,6 +30,22 @@ public final class ConfigSemanticValidator {
         Map<String, String> errors = new LinkedHashMap<String, String>();
         typed.put("client.tunnelDirectionSource", TunnelDirectionSource.fromId(
                 document.get(QzMinerConfigSchema.TUNNEL_DIRECTION_SOURCE)));
+        MiningToolMode toolMode = MiningToolMode.fromId(document.get(QzMinerConfigSchema.MINING_TOOL_MODE));
+        typed.put("client.miningToolMode", toolMode);
+        ToolSelectorParser.ParseResult toolPool = ToolSelectorParser.parseList(
+                document.get(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS), "client.miningToolPoolSelectors");
+        if (toolPool.isValid()) {
+            try {
+                MiningToolPolicy policy = MiningToolPolicy.of(toolMode, toolPool.selectors());
+                MiningToolPolicyWireConfig.fromPolicy(policy);
+                typed.put("client.miningToolPoolSelectors", toolPool.selectors());
+                typed.put("miningToolPolicy", policy);
+            } catch (IllegalArgumentException failure) {
+                errors.put("client.miningToolPoolSelectors", failure.getMessage());
+            }
+        } else {
+            errors.putAll(toolPool.errors());
+        }
         ToolSelectorParser.ParseResult selectors = ToolSelectorParser.parseList(
                 document.get(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS), "client.autoToolPrioritySelectors");
         if (selectors.isValid()) typed.put("client.autoToolPrioritySelectors", selectors.selectors());
@@ -156,6 +175,9 @@ public final class ConfigSemanticValidator {
         public final double harvestExhaustionPerBlock;
         public final boolean clientEnablePreviewRender;
         public final TunnelDirectionSource tunnelDirectionSource;
+        public final MiningToolMode miningToolMode;
+        public final java.util.List<ToolSelector> miningToolPoolSelectors;
+        public final MiningToolPolicy miningToolPolicy;
         public final boolean autoToolSwapEnabled;
         public final java.util.List<ToolSelector> autoToolPrioritySelectors;
         public final int clientPreviewMaxRadius;
@@ -212,6 +234,9 @@ public final class ConfigSemanticValidator {
             harvestExhaustionPerBlock = number(typed, "general.harvestExhaustionPerBlock");
             clientEnablePreviewRender = ((Boolean) typed.get("client.clientEnablePreviewRender")).booleanValue();
             tunnelDirectionSource = (TunnelDirectionSource) typed.get("client.tunnelDirectionSource");
+            miningToolMode = (MiningToolMode) typed.get("client.miningToolMode");
+            miningToolPoolSelectors = immutableSelectors(typed.get("client.miningToolPoolSelectors"));
+            miningToolPolicy = (MiningToolPolicy) typed.get("miningToolPolicy");
             autoToolSwapEnabled = ((Boolean) typed.get("client.autoToolSwapEnabled")).booleanValue();
             autoToolPrioritySelectors = immutableSelectors(typed.get("client.autoToolPrioritySelectors"));
             clientPreviewMaxRadius = exactInt(typed, "client.clientPreviewMaxRadius");

@@ -2,6 +2,8 @@ package club.heiqi.qz_miner.client;
 
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.network.PacketChainConfigSync;
+import club.heiqi.qz_miner.network.MiningToolPolicyWireConfig;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 /**
  * 捕获纯值配置包并交客户端主线程发布，生命周期 token 由 ClientProxy 按真实连接提供。
  * 主线程先整包验证，再在 lifecycle gate 内原子复核并发布；v2 同时验证 framing/version/code。
@@ -34,6 +36,11 @@ public final class ClientChainConfigSyncDispatch {
     /** 四个 accepted 配置值的原子发布边界。 */
     public interface AcceptedPublication {
         void publish(int radius, int maxBlocks, int matchedCount, TunnelDirectionSource source);
+    }
+
+    public interface MiningToolPublication {
+        void publish(int radius, int maxBlocks, int matchedCount, TunnelDirectionSource source,
+                MiningToolPolicy policy);
     }
 
     /**
@@ -137,6 +144,27 @@ public final class ClientChainConfigSyncDispatch {
             final int protocolVersion, final int directionCode, final boolean rawValid,
             final Object capturedToken, final LifecycleGate gate,
             Dispatcher dispatcher, final AcceptedPublication publication) {
+        if (publication == null) {
+            throw new IllegalArgumentException("publication must not be null");
+        }
+        return dispatch(radius, maxBlocks, matchedCount, protocolVersion, directionCode, rawValid,
+                MiningToolPolicyWireConfig.fromPolicy(MiningToolPolicy.heldOnly()),
+                capturedToken, gate, dispatcher, new MiningToolPublication() {
+                    @Override
+                    public void publish(int publishedRadius, int publishedMaxBlocks, int publishedMatchedCount,
+                            TunnelDirectionSource source, MiningToolPolicy policy) {
+                        publication.publish(publishedRadius, publishedMaxBlocks, publishedMatchedCount, source);
+                    }
+                });
+    }
+
+    /** 工具策略与其它 accepted 配置在同一个连接 gate 内发布。 */
+    public static boolean dispatch(
+            final int radius, final int maxBlocks, final int matchedCount,
+            final int protocolVersion, final int directionCode, final boolean rawValid,
+            final MiningToolPolicyWireConfig toolPolicy,
+            final Object capturedToken, final LifecycleGate gate,
+            Dispatcher dispatcher, final MiningToolPublication publication) {
         if (dispatcher == null || publication == null) {
             throw new IllegalArgumentException("dispatcher/publication must not be null");
         }
@@ -152,18 +180,20 @@ public final class ClientChainConfigSyncDispatch {
             public void run() {
                 // 先在 gate 外验证完整帧与数值。
                 final TunnelDirectionSource source = resolveSource(protocolVersion, directionCode, rawValid);
-                if (!isValidPacket(radius, maxBlocks, matchedCount) || source == null) {
+                final MiningToolPolicy policy = protocolVersion == PacketChainConfigSync.PROTOCOL_VERSION
+                        ? toolPolicy == null ? null : toolPolicy.toPolicy() : MiningToolPolicy.heldOnly();
+                if (!isValidPacket(radius, maxBlocks, matchedCount) || source == null || policy == null) {
                     return;
                 }
                 if (capturedToken == null) {
-                    publication.publish(radius, maxBlocks, matchedCount, source);
+                    publication.publish(radius, maxBlocks, matchedCount, source, policy);
                     return;
                 }
                 // 再在 lifecycle gate 内原子复核 token 并发布。
                 gate.publishIfCurrentAndActive(capturedToken, new Runnable() {
                     @Override
                     public void run() {
-                        publication.publish(radius, maxBlocks, matchedCount, source);
+                        publication.publish(radius, maxBlocks, matchedCount, source, policy);
                     }
                 });
             }
@@ -185,7 +215,8 @@ public final class ClientChainConfigSyncDispatch {
         if (protocolVersion == PacketChainConfigSync.LEGACY_PROTOCOL_VERSION) {
             return TunnelDirectionSource.legacyDefault();
         }
-        return protocolVersion == PacketChainConfigSync.PROTOCOL_VERSION
+        return protocolVersion == PacketChainConfigSync.DIRECTION_PROTOCOL_VERSION
+                || protocolVersion == PacketChainConfigSync.PROTOCOL_VERSION
                 ? TunnelDirectionSource.fromWireCode(directionCode) : null;
     }
 }

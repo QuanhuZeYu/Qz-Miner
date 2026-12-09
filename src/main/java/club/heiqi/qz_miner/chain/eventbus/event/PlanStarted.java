@@ -3,6 +3,7 @@ package club.heiqi.qz_miner.chain.eventbus.event;
 import java.util.UUID;
 
 import club.heiqi.qz_miner.chain.eventbus.ChainEvent;
+import club.heiqi.qz_miner.chain.planner.MiningToolSnapshot;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
 import net.minecraft.block.Block;
 
@@ -34,6 +35,7 @@ public final class PlanStarted extends ChainEvent {
     private final int seedMeta;
     /** 破坏与右键路径在最后存活窗口捕获并传播的不可变种子 TileEntity 身份。 */
     private final TileIdentityToken seedTileIdentity;
+    private final MiningToolSnapshot miningTools;
 
     /**
      * @param playerUUID     触发玩家 UUID
@@ -84,6 +86,14 @@ public final class PlanStarted extends ChainEvent {
                        int x, int y, int z, int dimensionId, int sideHit,
                        float hitX, float hitY, float hitZ,
                        Block seedBlock, int seedMeta, TileIdentityToken seedTileIdentity) {
+        this(playerUUID, serverRoundId, generation, serverTick, timestampNanos,
+                x, y, z, dimensionId, sideHit, hitX, hitY, hitZ, seedBlock, seedMeta, seedTileIdentity, null);
+    }
+
+    /** 规划沿用动作窗口的工具授权，不重新绑定已经变化的主手。 */
+    public PlanStarted(UUID playerUUID, long serverRoundId, int generation, long serverTick, long timestampNanos,
+            int x, int y, int z, int dimensionId, int sideHit, float hitX, float hitY, float hitZ,
+            Block seedBlock, int seedMeta, TileIdentityToken seedTileIdentity, MiningToolSnapshot miningTools) {
         super(playerUUID, serverRoundId, generation, serverTick, timestampNanos);
         this.x = x;
         this.y = y;
@@ -96,6 +106,7 @@ public final class PlanStarted extends ChainEvent {
         this.seedBlock = seedBlock;
         this.seedMeta = seedMeta;
         this.seedTileIdentity = seedTileIdentity == null ? TileIdentityToken.unresolved() : seedTileIdentity;
+        this.miningTools = miningTools;
     }
 
     /** @return 起点坐标 X */
@@ -120,4 +131,8 @@ public final class PlanStarted extends ChainEvent {
     public int getSeedMeta() { return seedMeta; }
     /** @return 破坏与右键路径冻结的不可变 TileEntity 身份；旧构造器固定为 UNRESOLVED */
     public TileIdentityToken getSeedTileIdentity() { return seedTileIdentity; }
+
+    public MiningToolSnapshot getMiningTools() {
+        return miningTools;
+    }
 }

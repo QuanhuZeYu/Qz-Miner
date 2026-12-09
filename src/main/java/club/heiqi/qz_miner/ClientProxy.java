@@ -33,6 +33,8 @@ import club.heiqi.qz_miner.client.toolswap.ToolSwapMinecraftFacade;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapAction;
 import club.heiqi.qz_miner.network.ObjectGroupWireConfig;
 import club.heiqi.qz_miner.network.PacketChainConfigSync;
+import club.heiqi.qz_miner.network.MiningToolPolicyWireConfig;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import cpw.mods.fml.common.event.FMLInitializationEvent;
 import net.minecraft.network.INetHandler;
 
@@ -143,7 +145,7 @@ public class ClientProxy extends CommonProxy {
     /** 输入、连接清理与配置热发布共用既有客户端生命周期入口。 */
     private void registerClientInteraction() {
         autoToolSwapAdapter = new AutoToolSwapClientAdapter(
-                Config.autoToolSwapEnabled,
+                true,
                 new ToolSwapMinecraftFacade(),
                 new QzAutoToolSwapClientTransport());
         AutoToolSwapHooks.install(autoToolSwapAdapter);
@@ -183,6 +185,16 @@ public class ClientProxy extends CommonProxy {
     public void handleClientChainConfigSync(
             int chainRadius, int chainMaxBlocks, int matchedTargetCount,
             int protocolVersion, int tunnelDirectionCode, boolean rawValid, INetHandler netHandler) {
+        handleClientChainConfigSync(chainRadius, chainMaxBlocks, matchedTargetCount,
+                protocolVersion, tunnelDirectionCode, rawValid,
+                MiningToolPolicyWireConfig.fromPolicy(MiningToolPolicy.heldOnly()), netHandler);
+    }
+
+    @Override
+    public void handleClientChainConfigSync(
+            int chainRadius, int chainMaxBlocks, int matchedTargetCount,
+            int protocolVersion, int tunnelDirectionCode, boolean rawValid,
+            MiningToolPolicyWireConfig miningToolPolicy, INetHandler netHandler) {
         final ClientConnectionLifecycle.Token capturedToken =
                 ClientConnectionLifecycle.captureForConnection(netHandler);
         // 缺少当前活跃连接时直接结束，诊断按有意丢弃处理。
@@ -202,6 +214,7 @@ public class ClientProxy extends CommonProxy {
                 receivedProtocolVersion,
                 receivedTunnelDirectionCode,
                 receivedRawValid,
+                miningToolPolicy,
                 capturedToken,
                 LIFECYCLE_GATE,
                 new ClientChainConfigSyncDispatch.Dispatcher() {
@@ -210,21 +223,32 @@ public class ClientProxy extends CommonProxy {
                         return ClientMainThreadDispatcher.tryRun(task);
                     }
                 },
-                new ClientChainConfigSyncDispatch.AcceptedPublication() {
+                new ClientChainConfigSyncDispatch.MiningToolPublication() {
                     @Override
                     public void publish(int radius, int maxBlocks, int matchedCount,
-                            TunnelDirectionSource source) {
+                            TunnelDirectionSource source, MiningToolPolicy policy) {
                         if (MyMod.chainStateService == null) {
                             return;
+                        }
+                        // 初始 ACK 即使早于本机请求，也必须解开原有 server-ready 重放。
+                        if (connectionListener != null) {
+                            connectionListener.handleServerReady(capturedToken);
+                        }
+                        long revision = receivedProtocolVersion == PacketChainConfigSync.PROTOCOL_VERSION
+                                ? miningToolPolicy.revision() : 0L;
+                        if (!MyMod.chainStateService.getClientState().acceptsMiningToolPolicyRevision(revision)) {
+                            return;
+                        }
+                        if (!policy.equals(MyMod.chainStateService.getClientState().getAcceptedMiningToolPolicy())
+                                && chainPreviewController != null) {
+                            chainPreviewController.stopPreviewForLifecycle();
                         }
                         MyMod.chainStateService.getClientState().setServerChainRadius(radius);
                         MyMod.chainStateService.getClientState().setServerChainMaxBlocks(maxBlocks);
                         MyMod.chainStateService.getClientState().setServerMatchedTargetCount(matchedCount);
                         MyMod.chainStateService.getClientState().setAcceptedTunnelDirectionSource(source);
+                        MyMod.chainStateService.getClientState().setAcceptedMiningToolPolicy(policy, revision);
                         club.heiqi.qz_miner.client.settings.ClientServerConfigFacts.received(capturedToken);
-                        if (connectionListener != null) {
-                            connectionListener.handleServerReady(capturedToken);
-                        }
                     }
                 });
         if (!accepted) {

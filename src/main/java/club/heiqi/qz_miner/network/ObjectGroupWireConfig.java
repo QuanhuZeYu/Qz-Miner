@@ -155,11 +155,11 @@ public final class ObjectGroupWireConfig {
         return new ObjectGroupWireConfig(-1, -1L, Collections.<RawGroup>emptyList(), false);
     }
 
-    private static int stringSize(String value) {
+    static int stringSize(String value) {
         return 2 + value.getBytes(UTF8).length;
     }
 
-    private static void writeString(ByteBuf buf, String value) {
+    static void writeString(ByteBuf buf, String value) {
         byte[] bytes = value.getBytes(UTF8);
         if (bytes.length > MAX_STRING_BYTES || bytes.length > 0xFFFF) {
             throw new IllegalArgumentException("wire string exceeds limit");
@@ -168,7 +168,7 @@ public final class ObjectGroupWireConfig {
         buf.writeBytes(bytes);
     }
 
-    private static String readString(ByteBuf buf) {
+    static String readString(ByteBuf buf) {
         if (buf.readableBytes() < 2) {
             return null;
         }

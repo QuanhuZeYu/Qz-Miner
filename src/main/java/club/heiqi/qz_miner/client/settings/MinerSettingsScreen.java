@@ -1,6 +1,9 @@
 package club.heiqi.qz_miner.client.settings;
 
 import club.heiqi.uilib.ui.host.minecraft.MinecraftSceneScreen;
+import club.heiqi.qz_miner.chain.state.ChainClientState;
+import club.heiqi.qz_miner.client.ClientConnectionLifecycle;
+import club.heiqi.qz_miner.client.ClientI18n;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiScreen;
 
@@ -25,6 +28,7 @@ public final class MinerSettingsScreen extends MinecraftSceneScreen {
             boolean facts = ClientServerConfigFacts.confirmed();
             club.heiqi.qz_miner.chain.state.ChainClientState state = club.heiqi.qz_miner.MyMod.chainStateService == null
                     ? null : club.heiqi.qz_miner.MyMod.chainStateService.getClientState();
+            session.page.miningToolStatus(miningToolStatus(state));
             int radius = state == null ? -1 : state.getServerChainRadius();
             int blocks = state == null ? -1 : state.getServerChainMaxBlocks();
             if (facts != knownFacts || radius != knownRadius || blocks != knownBlocks
@@ -33,5 +37,16 @@ public final class MinerSettingsScreen extends MinecraftSceneScreen {
                 session.page.refreshServerFacts();
             }
         });
+    }
+
+    private static String miningToolStatus(ChainClientState state) {
+        if (!ClientConnectionLifecycle.capture().isConnectionActive()) {
+            return ClientI18n.tr("settings.qz_miner.tools.local");
+        }
+        if (state == null || !state.isMiningToolPolicySyncAccepted()) {
+            return ClientI18n.tr("settings.qz_miner.tools.pending");
+        }
+        return ClientI18n.tr("settings.qz_miner.tools.confirmed") + " "
+                + ClientI18n.tr("settings.qz_miner.choice." + state.getAcceptedMiningToolPolicy().mode().id());
     }
 }

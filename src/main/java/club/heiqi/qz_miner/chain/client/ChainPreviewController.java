@@ -13,11 +13,13 @@ import club.heiqi.qz_miner.chain.planner.ChainPlanningRuntime;
 import club.heiqi.qz_miner.chain.planner.ChainPlanningRuntimeFactory;
 import club.heiqi.qz_miner.chain.planner.ChainSearchContext;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
+import club.heiqi.qz_miner.chain.planner.MiningToolSnapshot;
 import club.heiqi.qz_miner.chain.planner.ChainTraversalSupport;
 import club.heiqi.qz_miner.chain.planner.BudgetedChainTraverser;
 import club.heiqi.qz_miner.chain.planner.TraversalStepResult;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.chain.state.ChainSession;
+import club.heiqi.qz_miner.chain.state.ChainRequest;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
 import club.heiqi.qz_miner.ClientProxy;
 import club.heiqi.qz_miner.chain.client.projection.ClientPhaseProjection;
@@ -38,6 +40,7 @@ import cpw.mods.fml.relauncher.SideOnly;
 import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.ItemStack;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.world.World;
@@ -61,6 +64,10 @@ public class ChainPreviewController {
     private volatile ChainSubMode previewSubMode;
     /** 当前已接受的输入快照，值变化决定换代。 */
     private PreviewInputSnapshot currentInputSnapshot;
+    private volatile boolean toolInventoryChanged;
+    private ItemStack previewHeldTool;
+    private int previewHeldSlot = -1;
+    private boolean previewHeldUsable;
     /** 仅目标抖动使用的稳定窗口，语义变化即时换代。 */
     private final PreviewTargetDebounce targetDebounce = new PreviewTargetDebounce();
 
@@ -80,6 +87,11 @@ public class ChainPreviewController {
      */
     public void stopPreviewForLifecycle() {
         stopPreview();
+    }
+
+    /** 库存包只发布失效信号；能力重建仍在客户端主线程和既有预览预算内完成。 */
+    public void onToolInventoryChanged() {
+        toolInventoryChanged = true;
     }
 
     /**
@@ -173,7 +185,13 @@ public class ChainPreviewController {
         long inputConfigRevision = PreviewInputSnapshot.currentConfigRevision();
         long inputObjectGroupRevision = PreviewInputSnapshot.currentObjectGroupRevision();
         PreviewInputSnapshot currentSnapshot = currentInputSnapshot;
-        boolean semanticChanged = PreviewInputSnapshot.semanticIdentityDiffers(
+        ItemStack heldTool = player.inventory.getCurrentItem();
+        boolean heldUsable = club.heiqi.qz_miner.toolswap.AutoToolUsabilityPolicy.hasDurabilityReserve(
+                club.heiqi.qz_miner.toolswap.ToolHarvestEligibility.remainingDurability(heldTool));
+        boolean toolChanged = selectedMode == ChainMode.CHAIN && (toolInventoryChanged
+                || heldTool != previewHeldTool || player.inventory.currentItem != previewHeldSlot
+                || heldUsable != previewHeldUsable);
+        boolean semanticChanged = toolChanged || PreviewInputSnapshot.semanticIdentityDiffers(
             currentSnapshot,
             world,
             concreteFace,
@@ -208,6 +226,10 @@ public class ChainPreviewController {
             inputSettings,
             inputConfigRevision,
             inputObjectGroupRevision);
+        toolInventoryChanged = false;
+        previewHeldTool = heldTool;
+        previewHeldSlot = player.inventory.currentItem;
+        previewHeldUsable = heldUsable;
         startPreview(world, target, concreteFace, selectedMode, selectedSubMode);
     }
 
@@ -281,13 +303,16 @@ public class ChainPreviewController {
                     ObjectGroupMode.maskFor(selectedSubMode),
                     club.heiqi.qz_miner.chain.planner.ObjectGroupBlockPredicate.registryName(sampleBlock), sampleMeta);
         }
-        final ChainSession previewSession = new ChainSession(
+        final ChainSession previewSession = new ChainSession(new ChainRequest(
             player.getUniqueID(),
             selectedMode,
             selectedSubMode,
             target,
             previewConcreteFace, 0.0F, 0.0F, 0.0F,
-            -1, -1, modeExtension);
+            -1, -1, modeExtension, null, 0,
+            club.heiqi.qz_miner.compat.adapter.TileIdentityToken.unresolved(), null,
+            MiningToolSnapshot.preview(player,
+                MyMod.chainStateService.getClientState().getAcceptedMiningToolPolicy())));
         final ChainPlanningRuntime runtime = ChainPlanningRuntimeFactory.createForPreview(
             world,
             player,
@@ -620,6 +645,8 @@ public class ChainPreviewController {
     private void stopPreview() {
         // 失活清空输入快照和去抖窗口，下次按键从首 tick 建立新预览。
         currentInputSnapshot = null;
+        previewHeldTool = null;
+        previewHeldSlot = -1;
         targetDebounce.reset();
         resetPreview(true);
     }

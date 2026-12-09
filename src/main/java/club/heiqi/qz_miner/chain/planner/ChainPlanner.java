@@ -81,11 +81,16 @@ public class ChainPlanner {
                 seedTileIdentity = TileIdentityToken.unresolved();
             }
             // BreakEvent 早于同步 removeBlock，先传递 event.block/meta，供后续 drain 保留破坏前种子身份。
+            MiningToolSnapshot miningTools = MiningToolSnapshot.capture(player,
+                    playerState.getAcceptedMiningToolPolicy(), ChainTickSource.currentServerTick());
+            if (miningTools == null) {
+                return;
+            }
             MyMod.chainEventBus.publish(new BlockBreakObserved(
                     player.getUniqueID(), serverRoundId, 0,
                     ChainTickSource.currentServerTick(), ChainTickSource.nowNanos(),
                     event.x, event.y, event.z, player.dimension, frozenFace,
-                    event.block, event.blockMetadata, seedTileIdentity));
+                    event.block, event.blockMetadata, seedTileIdentity, miningTools));
             // 起点 HarvestDropsEvent 在本 tick 同步发生，先 arm 一次同 tick 捕获，覆盖稍后规划登记前的窗口。
             playerState.armSeedDropCapture(ChainTickSource.currentServerTick());
         }

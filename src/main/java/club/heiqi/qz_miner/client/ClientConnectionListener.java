@@ -400,6 +400,7 @@ public class ClientConnectionListener {
         MyMod.chainStateService.getClientState().setServerChainMaxBlocks(snapshot.chainMaxBlocks);
         MyMod.chainStateService.getClientState().setServerMatchedTargetCount(0);
         MyMod.chainStateService.getClientState().resetAcceptedTunnelDirectionSource();
+        MyMod.chainStateService.getClientState().resetAcceptedMiningToolPolicy();
 
         sendCurrentConnectionMirror(connectionToken, committed);
     }
@@ -415,8 +416,10 @@ public class ClientConnectionListener {
                 MyMod.chainStateService.getClientState().getSelectedMode()));
         MyMod.networkMain.network.sendToServer(new PacketChainSubModeSwitch(
                 MyMod.chainStateService.getClientState().getSelectedSubMode()));
+        MyMod.chainStateService.getClientState().registerMiningToolPolicyRequest(committed.epoch);
         MyMod.networkMain.network.sendToServer(new PacketChainConfigRequest(
-                snapshot.chainRadius, snapshot.chainMaxBlocks, snapshot.tunnelDirectionSource));
+                snapshot.chainRadius, snapshot.chainMaxBlocks, snapshot.tunnelDirectionSource,
+                snapshot.miningToolPolicy, committed.epoch));
         MyMod.networkMain.network.sendToServer(new PacketObjectGroupConfigRequest(
                 ObjectGroupWireConfig.fromRuleSet(committed.epoch, snapshot.objectGroups)));
     }
@@ -495,6 +498,14 @@ public class ClientConnectionListener {
 
     /** 连接接管或断开时清掉旧连接的对象组请求记录。 */
     private void clearObjectGroupSyncPendingIsolated() {
+        runCleanupStep("mining-tool-policy", new Runnable() {
+            @Override
+            public void run() {
+                if (MyMod.chainStateService != null) {
+                    MyMod.chainStateService.getClientState().resetAcceptedMiningToolPolicy();
+                }
+            }
+        });
         runCleanupStep("object-group-pending", new Runnable() { @Override public void run() {
             if (cleanupActions != null) cleanupActions.clearObjectGroupPending();
             else if (MyMod.chainStateService != null) MyMod.chainStateService.getClientState().clearObjectGroupSyncPending();
