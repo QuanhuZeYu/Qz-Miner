@@ -19,6 +19,20 @@ import net.minecraftforge.common.util.ForgeDirection;
 public interface RuleReadContext extends AutoCloseable {
     BlockRead read(ChainTarget target);
 
+    /** 此读取视图覆盖的 Y 闭区间；未声明时不额外裁剪。 */
+    default int getMinY() {
+        return Integer.MIN_VALUE;
+    }
+
+    default int getMaxY() {
+        return Integer.MAX_VALUE;
+    }
+
+    /** 当前已加载的 16³ 区段是否精确为空；未知或不可用时保守返回 false。 */
+    default boolean isSectionEmpty(int x, int y, int z) {
+        return false;
+    }
+
     default boolean isReady(ChainTarget target) { return true; }
     default void prepare(BooleanSupplier hasBudget) {}
     default long preparationRevision() { return 0L; }

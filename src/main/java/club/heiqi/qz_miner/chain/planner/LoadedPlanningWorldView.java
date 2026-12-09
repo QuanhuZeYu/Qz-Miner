@@ -20,6 +20,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.Chunk;
+import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 /** 任务拥有的已加载 chunk 视图；所有 provider/TE/Mod World 回调只在主线程准备阶段发生。 */
 final class LoadedPlanningWorldView implements RuleReadContext {
@@ -88,6 +89,36 @@ final class LoadedPlanningWorldView implements RuleReadContext {
     private boolean contains(ChainTarget target) {
         return target != null && target.getX() >= minX && target.getX() <= maxX
                 && target.getY() >= minY && target.getY() <= maxY && target.getZ() >= minZ && target.getZ() <= maxZ;
+    }
+
+    @Override
+    public int getMinY() {
+        return minY;
+    }
+
+    @Override
+    public int getMaxY() {
+        return maxY;
+    }
+
+    @Override
+    public boolean isSectionEmpty(int x, int y, int z) {
+        checkFailure();
+        if (closed || y < minY || y > maxY) {
+            return false;
+        }
+        Chunk chunk = chunks.get(key(x >> 4, z >> 4));
+        if (chunk == null) {
+            return false;
+        }
+        ExtendedBlockStorage[] storage = chunk.getBlockStorageArray();
+        int section = y >> 4;
+        if (section < 0 || section >= storage.length) {
+            return false;
+        }
+        // 每次读取当前 storage 与计数，区段填充、清空或替换后不会沿用旧的空状态。
+        ExtendedBlockStorage currentStorage = storage[section];
+        return currentStorage == null || currentStorage.isEmpty();
     }
 
     @Override public boolean isReady(ChainTarget target) {

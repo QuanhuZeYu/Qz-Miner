@@ -27,8 +27,9 @@ public class BoxScanTraverser extends SpatialScanTraverser {
             if (control.shouldYield()) {
                 return PlanningCandidateGate.yieldOrTerminate(control);
             }
+            RuleReadContext reads = context.getRuleReads();
             shell.begin(context.getOrigin(), nextDepth, Integer.MIN_VALUE, Integer.MAX_VALUE,
-                    Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE);
+                    reads.getMinY(), reads.getMaxY(), Integer.MIN_VALUE, Integer.MAX_VALUE);
         }
         return shell.step(context, control);
     }
