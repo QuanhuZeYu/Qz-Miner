@@ -73,14 +73,8 @@ public class ShaderPathContractTest {
     }
 
     /**
-     * 屏幕最小宽度：px&lt;=0 严格恒等、px&gt;0 沿面法线单向加宽并**真的交付**配置像素宽。
-     *
-     * <p>T51 后真实位移只认 aDirection（每顶点面法线），不再从 aPos 猜横向轴；本测试打在
-     * {@link ChainPreviewShaderMath#displaceVertex} 上——它与 {@code preview.vert} 的 main()
-     * 同序同式，因此「测试保护的东西 = 真机跑的东西」。</p>
-     *
-     * <p>A1 修复前这里必须是红的：旧式用 {@code 2 × t × ppwu} 当基准，激活阈值翻倍、位移减半，
-     * 交付宽恒为 minW/2（8px 档只交付 4px）。</p>
+     * CPU 参考位移验证：关闭最小宽度时保持原坐标，开启时沿面法线加宽并受世界上界约束。
+     * shader 的实际位移与视觉效果由游戏运行验证。
      */
     @Test
     public void minWidthIsIdentityAtZeroAndOneWayWhenPositive() {

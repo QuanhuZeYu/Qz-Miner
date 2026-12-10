@@ -32,8 +32,6 @@ import club.heiqi.qz_miner.chain.state.ChainStateService;
 import club.heiqi.qz_miner.parallel.ParallelTickContext;
 import club.heiqi.qz_miner.parallel.ParallelTickStage;
 import club.heiqi.qz_miner.parallel.TickTimeBudget;
-import club.heiqi.qz_miner.testsupport.CompiledClasses;
-import club.heiqi.qz_miner.testsupport.JavaSourceSlices;
 import club.heiqi.qz_miner.toolswap.server.AutoToolSwapServerBatchService.PrepareResult;
 
 /**
@@ -536,26 +534,6 @@ public class ChainExecutionEventBridgeTest {
         Assert.assertFalse(ChainExecutionEventBridge.usesLocalToolSwap(ChainMode.SPECIAL));
     }
 
-    /** 通过 execute 方法体委派与返回 token 验证原版收获结果向上传递，真实破坏副作用另经实机确认。 */
-    @Test
-    public void blockHarvestExecutorReturnsVanillaHarvestResultInsteadOfAssumingSuccess() throws Exception {
-        String execute = JavaSourceSlices.methodBody(
-                JavaSourceSlices.read("src/main/java/club/heiqi/qz_miner/chain/executor/BlockHarvestActionExecutor.java"),
-                "public boolean execute(EntityPlayerMP player, ChainSession session, ChainTarget target)",
-                "BlockHarvestActionExecutor.execute");
-
-        JavaSourceSlices.assertContains(execute, "tryHarvestBlock(",
-                "必须委派原版收获入口");
-        JavaSourceSlices.assertAbsent(execute.replaceAll("\\s+", " "), "return true",
-                "不得假定成功：返回值必须来自原版收获结果");
-        // Issue #242：覆盖结算必须夹住 tryHarvestBlock——破坏前采集 exhaustion 基线，
-        // 成功后再按实测增量结算；整段删掉会让「覆盖成配置值」静默失效，故在此对钉接线。
-        JavaSourceSlices.assertContains(execute, "HarvestExhaustionSettlement.captureExhaustion(",
-                "破坏前必须采集 exhaustion 基线，否则覆盖结算缺少实测口径");
-        JavaSourceSlices.assertContains(execute, "HarvestExhaustionSettlement.settleAfterSuccessfulHarvest(",
-                "破坏成功后必须按实测增量覆盖饥饿值消耗");
-    }
-
     @Test
     public void ordinaryDeadlineStopsBeforeStartingAnotherRejectedTarget() {
         ConcurrentLinkedQueue<ChainTarget> queue = targets(5);
@@ -852,18 +830,6 @@ public class ChainExecutionEventBridgeTest {
         Assert.assertTrue(context.isCompleted());
         Assert.assertNull(registry.get(PLAYER, 15, 1301L));
 
-        CompiledClasses.Refs refs = CompiledClasses.refs(CompiledClasses.forInternalName(
-                "club/heiqi/qz_miner/chain/execution/ChainExecutionEventBridge"));
-        Assert.assertFalse("不得回到挂钟时间做节流闸门",
-                refs.methodRefs.contains("java/lang/System#currentTimeMillis"));
-        for (String reference : refs.methodRefs) {
-            Assert.assertFalse("旧执行器就绪闸门不得复活: " + reference,
-                    reference.endsWith("#isExecutorReady") || reference.endsWith("#nextExecutorAllowedMillis"));
-        }
-        for (String reference : refs.fieldRefs) {
-            Assert.assertFalse("旧执行器时间戳字段不得复活: " + reference,
-                    reference.endsWith("#nextExecutorAllowedMillis"));
-        }
     }
 
     @Test

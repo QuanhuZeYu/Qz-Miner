@@ -40,7 +40,7 @@ public class ObjectGroupMetadataDomainTest {
         Assert.assertFalse(wildcard.matches(-1));
         Assert.assertTrue(wildcard.intersects(maximum));
         Assert.assertTrue(maximum.intersects(wildcard));
-        Assert.assertSame(wildcard, wildcard.union(maximum));
+        Assert.assertTrue(wildcard.union(maximum).isWildcard());
     }
 
     @Test

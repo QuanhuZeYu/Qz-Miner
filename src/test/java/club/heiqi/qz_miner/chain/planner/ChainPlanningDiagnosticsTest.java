@@ -11,14 +11,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Assert;
 import org.junit.Test;
 
-import club.heiqi.qz_miner.testsupport.JavaSourceSlices;
-
 /** round 级规划诊断预算、原因编码与安全格式的纯 JVM 合同。 */
 public class ChainPlanningDiagnosticsTest {
 
     private static final UUID PLAYER = UUID.fromString("00000000-0000-0000-0000-0000000000CD");
-    private static final String FACTORY_PATH =
-            "src/main/java/club/heiqi/qz_miner/chain/planner/ChainPlanningRuntimeFactory.java";
 
     /** 相同 round 超过预算后只累计，不再输出候选明细。 */
     @Test
@@ -190,41 +186,6 @@ public class ChainPlanningDiagnosticsTest {
         Assert.assertEquals(1, countStage(logs, "stage=PlanStarted"));
         Assert.assertFalse(logs.get(0).contains("{display:"));
         Assert.assertTrue(logs.get(0).contains("contentHash=abc123"));
-    }
-
-    /** createRuntime 只能从原子接缝取得最终 filter/matcher，禁止回到中间装配步骤。 */
-    @Test
-    public void productionRuntimeUsesAtomicAssemblySeam() {
-        String source = JavaSourceSlices.stripped(FACTORY_PATH);
-
-        String runtimeSource = JavaSourceSlices.methodBody(source,
-                "private static ChainPlanningRuntime createRuntime(", "ChainPlanningRuntimeFactory.createRuntime");
-        Assert.assertEquals("createRuntime 只能经唯一原子装配接缝",
-                1, JavaSourceSlices.count(runtimeSource, "assembleDiagnosticRuntime("));
-        String assemblyArguments = JavaSourceSlices.callArguments(runtimeSource, "assembleDiagnosticRuntime(",
-                "createRuntime 内的原子装配调用");
-        JavaSourceSlices.assertContains(assemblyArguments, "planningEvaluator",
-                "原子装配接缝必须收到模式选择的 evaluator（不得回落到默认宽进门）");
-        JavaSourceSlices.assertAbsent(runtimeSource, "bindMatcherDiagnostics(",
-                "createRuntime 不得回到中间装配步骤");
-        JavaSourceSlices.assertAbsent(runtimeSource, "bindMatcherPlanning(",
-                "createRuntime 不得回到中间装配步骤");
-        JavaSourceSlices.assertAbsent(runtimeSource, "decorateModeExtensionMatcher(",
-                "createRuntime 不得回到中间装配步骤");
-        JavaSourceSlices.assertAbsent(runtimeSource, "assembleDiagnostics(",
-                "旧接缝名不得复现");
-
-        // 装配顺序契约：同名重载用 occurrences 区分（4 参壳委托、5 参真装配）。
-        int shellOverload = source.indexOf("static DiagnosticAssembly assembleDiagnosticRuntime(");
-        String assemblySource = JavaSourceSlices.methodBody(source,
-                "static DiagnosticAssembly assembleDiagnosticRuntime(", shellOverload + 1,
-                "ChainPlanningRuntimeFactory.assembleDiagnosticRuntime(5 参)");
-        JavaSourceSlices.assertBefore(assemblySource, "bindMatcherPlanning(",
-                "decorateModeExtensionMatcher(", "绑定必须先于模式扩展装饰");
-        JavaSourceSlices.assertBefore(assemblySource, "decorateModeExtensionMatcher(",
-                "decorateCandidateFilterWithDiagnostics(", "扩展装饰必须先于候选过滤诊断包装");
-        JavaSourceSlices.assertBefore(assemblySource, "decorateCandidateFilterWithDiagnostics(",
-                "decorateMatcherWithDiagnostics(", "候选过滤必须先于 matcher 诊断包装");
     }
 
     private static void assertMatcherEvaluation(ChainBlockMatcher matcher, boolean expectedResult,

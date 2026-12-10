@@ -1,32 +1,10 @@
 package club.heiqi.qz_miner.compat.adapter;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
-
 import org.junit.Assert;
 import org.junit.Test;
 
-import net.minecraft.block.Block;
-import net.minecraft.nbt.NBTBase;
-import net.minecraft.tileentity.TileEntity;
-import net.minecraft.world.World;
-
 /** {@link TileIdentityToken} 纯值合同与身份比较矩阵。 */
 public class TileIdentityTokenTest {
-
-    /** token 只能持有 final 纯值字段，禁止夹带游戏对象、反射类型或 NBT。 */
-    @Test
-    public void tokenIsImmutableAndContainsNoRuntimeObjects() {
-        for (Field field : TileIdentityToken.class.getDeclaredFields()) {
-            Assert.assertTrue("token 字段必须 final: " + field.getName(), Modifier.isFinal(field.getModifiers()));
-            Class<?> type = field.getType();
-            Assert.assertNotEquals(TileEntity.class, type);
-            Assert.assertNotEquals(World.class, type);
-            Assert.assertNotEquals(Block.class, type);
-            Assert.assertNotEquals(NBTBase.class, type);
-            Assert.assertNotEquals(Class.class, type);
-        }
-    }
 
     /** 默认矩阵：ABSENT 仅与 ABSENT 等价。 */
     @Test

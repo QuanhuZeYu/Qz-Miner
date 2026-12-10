@@ -1,6 +1,11 @@
 package club.heiqi.qz_miner.toolswap.server;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.Assert;
@@ -11,7 +16,12 @@ import club.heiqi.qz_miner.chain.eventbus.event.LifecycleCleanup;
 import club.heiqi.qz_miner.chain.eventbus.event.PlanCancelled;
 import club.heiqi.qz_miner.chain.eventbus.event.WatchdogTimeout;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
+import club.heiqi.qz_miner.toolswap.AutoToolUsabilityPolicy;
+import club.heiqi.qz_miner.toolswap.MiningToolMode;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import club.heiqi.qz_miner.toolswap.ToolCandidate;
+import club.heiqi.qz_miner.toolswap.ToolSelector;
+import club.heiqi.qz_miner.toolswap.ToolSelectorParser;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapContentFingerprint;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapProtocol;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapStackState;
@@ -37,71 +47,87 @@ public class AutoToolSwapServerBatchServiceTest {
     @Test
     public void roundZeroIsValidAndStaleTokenStopsBeforeScanOrInventoryFactory() {
         Fixture fixture = new Fixture();
-        BatchToken first = fixture.begin(0L, 7, 10L);
+        BatchToken first = fixture.beginHeldOnly(0L, 7, 10L);
         Assert.assertNotNull(first);
         Assert.assertEquals(0L, fixture.service.snapshot(fixture.playerId).serverRoundId());
 
-        BatchToken replacement = fixture.begin(0L, 7, 10L);
+        BatchToken replacement = fixture.beginHeldOnly(0L, 7, 10L);
         Assert.assertNotNull(replacement);
+        int beforeStalePrepare = fixture.factoryCreates;
         Assert.assertEquals(PrepareResult.STOP,
                 fixture.service.prepareTarget(first, target(1), 10L));
         Assert.assertEquals(0, fixture.source.scanCount);
-        Assert.assertEquals(0, fixture.factoryCreates);
+        Assert.assertEquals(beforeStalePrepare, fixture.factoryCreates);
     }
 
     @Test
     public void activeOwnerRejectsDifferentRoundIdentityBeforeScanOrInventoryFactory() {
         Fixture fixture = new Fixture();
-        Assert.assertNotNull(fixture.begin(0L, 7, 10L));
+        Assert.assertNotNull(fixture.beginHeldOnly(0L, 7, 10L));
+        int beforeRejectedBegin = fixture.factoryCreates;
 
         Assert.assertNull("同 generation 的不同 wire round 也不得复用 local owner",
-                fixture.begin(99L, 7, 11L));
+                fixture.service.beginOrdinaryBatch(fixture.context(99L, 7), 11L, fixture.authorizationId));
         Assert.assertEquals(0, fixture.source.scanCount);
-        Assert.assertEquals(0, fixture.factoryCreates);
+        Assert.assertEquals(beforeRejectedBegin, fixture.factoryCreates);
         Assert.assertEquals(0L, fixture.service.snapshot(fixture.playerId).serverRoundId());
     }
 
     @Test
-    public void usableCurrentHandProceedsWithoutMutationPort() {
+    public void usableCurrentHandAllowsNormalDamageWithoutBorrowingAndStopsAfterConsumption() {
         Fixture fixture = new Fixture();
-        fixture.source.handEligible = true;
-        fixture.source.authority = true;
+        fixture.source.harvestableRole = ORIGINAL.roleKey();
+        fixture.inventory.put(9, TOOL_B);
+        BatchToken token = fixture.beginHeldOnly(0L, 1, 1L);
+        Object identity = fixture.inventory.readStackIdentity(0);
 
         Assert.assertEquals(PrepareResult.PROCEED,
-                fixture.service.prepareTarget(fixture.begin(0L, 1, 1L), target(1), 1L));
-        Assert.assertEquals(0, fixture.factoryCreates);
+                fixture.service.prepareTarget(token, target(1), 1L));
+        fixture.inventory.damage(0, 89);
+        Assert.assertSame(identity, fixture.inventory.readStackIdentity(0));
+        Assert.assertEquals(PrepareResult.PROCEED,
+                fixture.service.prepareTarget(token, target(2), 1L));
+        fixture.inventory.consume(0);
+        Assert.assertEquals(PrepareResult.STOP,
+                fixture.service.prepareTarget(token, target(3), 1L));
+        Assert.assertEquals(0, fixture.source.scanCount);
         Assert.assertEquals(0, fixture.inventory.swapCount);
+        Assert.assertEquals(0, fixture.inventory.rotateCount);
+        Assert.assertSame(TOOL_B, fixture.inventory.readInventorySlot(9));
     }
 
     @Test
     public void twoSlotThreeSlotSegmentAndFinalRestorePreserveRolesAndPublishOnce() {
         Fixture fixture = new Fixture();
-        fixture.inventory.slots[0] = ORIGINAL;
-        fixture.inventory.slots[9] = TOOL_B;
-        fixture.inventory.slots[10] = TOOL_C;
-        BatchToken token = fixture.begin(0L, 2, 20L);
+        fixture.inventory.put(0, ORIGINAL);
+        fixture.inventory.put(9, TOOL_B);
+        fixture.inventory.put(10, TOOL_C);
+        BatchToken token = fixture.beginPool(0L, 2, 20L);
 
         fixture.source.candidateSlot = 9;
         Assert.assertEquals(PrepareResult.PROCEED,
                 fixture.service.prepareTarget(token, target(1), 20L));
-        Assert.assertSame(TOOL_B, fixture.inventory.slots[0]);
-        Assert.assertSame(ORIGINAL, fixture.inventory.slots[9]);
+        Assert.assertSame(TOOL_B, fixture.inventory.readInventorySlot(0));
+        Assert.assertSame(ORIGINAL, fixture.inventory.readInventorySlot(9));
 
         fixture.source.candidateSlot = 10;
+        fixture.source.harvestableRole = TOOL_C.roleKey();
         Assert.assertEquals(PrepareResult.PROCEED,
                 fixture.service.prepareTarget(token, target(2), 20L));
-        Assert.assertSame(TOOL_C, fixture.inventory.slots[0]);
-        Assert.assertSame(TOOL_B, fixture.inventory.slots[9]);
-        Assert.assertSame(ORIGINAL, fixture.inventory.slots[10]);
+        Assert.assertSame(TOOL_C, fixture.inventory.readInventorySlot(0));
+        Assert.assertSame(TOOL_B, fixture.inventory.readInventorySlot(9));
+        Assert.assertSame(ORIGINAL, fixture.inventory.readInventorySlot(10));
 
         fixture.source.candidateSlot = -1;
+        fixture.source.harvestableRole = ORIGINAL.roleKey();
         fixture.source.authority = false;
         Assert.assertEquals(PrepareResult.SKIP_TARGET,
                 fixture.service.prepareTarget(token, target(3), 20L));
-        Assert.assertSame(ORIGINAL, fixture.inventory.slots[0]);
-        Assert.assertSame(TOOL_C, fixture.inventory.slots[10]);
+        Assert.assertSame(ORIGINAL, fixture.inventory.readInventorySlot(0));
+        Assert.assertSame(TOOL_C, fixture.inventory.readInventorySlot(10));
 
         fixture.source.authority = true;
+        fixture.source.harvestableRole = TOOL_B.roleKey();
         fixture.source.candidateSlot = 9;
         Assert.assertEquals(PrepareResult.PROCEED,
                 fixture.service.prepareTarget(token, target(4), 20L));
@@ -112,9 +138,9 @@ public class AutoToolSwapServerBatchServiceTest {
         Assert.assertTrue(end.accepted());
         Assert.assertTrue(end.completionReleased());
         Assert.assertEquals(FinalizationStatus.RESTORED, end.finalization().status());
-        Assert.assertSame(ORIGINAL, fixture.inventory.slots[0]);
-        Assert.assertSame(TOOL_B, fixture.inventory.slots[9]);
-        Assert.assertSame(TOOL_C, fixture.inventory.slots[10]);
+        Assert.assertSame(ORIGINAL, fixture.inventory.readInventorySlot(0));
+        Assert.assertSame(TOOL_B, fixture.inventory.readInventorySlot(9));
+        Assert.assertSame(TOOL_C, fixture.inventory.readInventorySlot(10));
         Assert.assertEquals(4, fixture.inventory.swapCount);
         Assert.assertEquals(1, fixture.inventory.rotateCount);
         Assert.assertEquals("同一玩家同一 tick 只允许一次完整 window 0 publication",
@@ -124,13 +150,13 @@ public class AutoToolSwapServerBatchServiceTest {
     @Test
     public void candidateDriftSkipsWithoutMutationAndProtectedThirdLayoutStops() {
         Fixture fixture = new Fixture();
-        fixture.inventory.slots[0] = ORIGINAL;
-        fixture.inventory.slots[9] = TOOL_B;
-        fixture.inventory.slots[10] = TOOL_C;
-        BatchToken token = fixture.begin(0L, 1, 4L);
+        fixture.inventory.put(0, ORIGINAL);
+        fixture.inventory.put(9, TOOL_B);
+        fixture.inventory.put(10, TOOL_C);
+        BatchToken token = fixture.beginPool(0L, 1, 4L);
 
         fixture.source.candidateSlot = 9;
-        fixture.source.reportedCandidate = TOOL_C;
+        fixture.source.reportedCandidate = stack("mod:tool-b", "stale-b", 49);
         Assert.assertEquals(PrepareResult.SKIP_TARGET,
                 fixture.service.prepareTarget(token, target(1), 4L));
         Assert.assertEquals(0, fixture.inventory.swapCount);
@@ -138,12 +164,21 @@ public class AutoToolSwapServerBatchServiceTest {
         fixture.source.reportedCandidate = null;
         Assert.assertEquals(PrepareResult.PROCEED,
                 fixture.service.prepareTarget(token, target(2), 4L));
-        fixture.inventory.slots[9] = FOREIGN;
+        fixture.inventory.put(9, FOREIGN);
         fixture.source.candidateSlot = 10;
         Assert.assertEquals(PrepareResult.STOP,
                 fixture.service.prepareTarget(token, target(3), 4L));
         Assert.assertTrue(fixture.service.snapshot(fixture.playerId).recoveryOnly());
-        Assert.assertSame("未知第三布局不得被覆盖", FOREIGN, fixture.inventory.slots[9]);
+        Assert.assertSame("未知第三布局不得被覆盖", FOREIGN, fixture.inventory.readInventorySlot(9));
+        AutoToolSwapServerBatchService.BatchEndResult end = fixture.service.endOrdinaryBatch(
+                token, BatchOutcome.STOPPED, 4L);
+        Assert.assertTrue(end.accepted());
+        Assert.assertEquals(FinalizationStatus.CONFLICT, end.finalization().status());
+        Assert.assertSame(TOOL_B, fixture.inventory.readInventorySlot(0));
+        Assert.assertSame(FOREIGN, fixture.inventory.readInventorySlot(9));
+        Assert.assertSame(TOOL_C, fixture.inventory.readInventorySlot(10));
+        Assert.assertEquals(1, fixture.inventory.swapCount);
+        Assert.assertEquals(0, fixture.inventory.rotateCount);
     }
 
     @Test
@@ -156,11 +191,11 @@ public class AutoToolSwapServerBatchServiceTest {
     @Test
     public void firstMutationUnknownFinalizesAsConflictWithoutBlindRestore() {
         Fixture fixture = new Fixture();
-        fixture.inventory.slots[0] = ORIGINAL;
-        fixture.inventory.slots[9] = TOOL_B;
+        fixture.inventory.put(0, ORIGINAL);
+        fixture.inventory.put(9, TOOL_B);
         fixture.inventory.mode = MutationMode.THROW_UNKNOWN;
         fixture.source.candidateSlot = 9;
-        BatchToken token = fixture.begin(0L, 1, 13L);
+        BatchToken token = fixture.beginPool(0L, 1, 13L);
 
         Assert.assertEquals(PrepareResult.STOP,
                 fixture.service.prepareTarget(token, target(1), 13L));
@@ -169,26 +204,27 @@ public class AutoToolSwapServerBatchServiceTest {
 
         Assert.assertEquals(FinalizationStatus.CONFLICT, end.finalization().status());
         Assert.assertSame("未知首 mutation 不得被伪报为无账本或盲目恢复", FOREIGN,
-                fixture.inventory.slots[0]);
+                fixture.inventory.readInventorySlot(0));
         Assert.assertEquals(1, fixture.inventory.swapCount);
     }
 
     @Test
     public void segmentRestorePreImageFailureSkipsTargetInsteadOfUsingBorrowedTool() {
         Fixture fixture = new Fixture();
-        fixture.inventory.slots[0] = ORIGINAL;
-        fixture.inventory.slots[9] = TOOL_B;
+        fixture.inventory.put(0, ORIGINAL);
+        fixture.inventory.put(9, TOOL_B);
         fixture.source.candidateSlot = 9;
-        BatchToken token = fixture.begin(0L, 1, 14L);
+        BatchToken token = fixture.beginPool(0L, 1, 14L);
         Assert.assertEquals(PrepareResult.PROCEED,
                 fixture.service.prepareTarget(token, target(1), 14L));
 
         fixture.source.candidateSlot = -1;
+        fixture.source.harvestableRole = ORIGINAL.roleKey();
         fixture.source.authority = true;
         fixture.inventory.mode = MutationMode.THROW_PRE;
         Assert.assertEquals(PrepareResult.SKIP_TARGET,
                 fixture.service.prepareTarget(token, target(2), 14L));
-        Assert.assertSame(TOOL_B, fixture.inventory.slots[0]);
+        Assert.assertSame(TOOL_B, fixture.inventory.readInventorySlot(0));
         Assert.assertTrue(fixture.service.snapshot(fixture.playerId).hasLedger());
         Assert.assertEquals(2, fixture.inventory.swapCount);
     }
@@ -198,12 +234,14 @@ public class AutoToolSwapServerBatchServiceTest {
         Fixture fixture = swappedFixture(30L);
         BatchToken token = fixture.activeToken;
         Assert.assertTrue(fixture.service.endOrdinaryBatch(token, BatchOutcome.CONTINUE, 30L).accepted());
+        fixture.inventory.consume(0);
 
         AutoToolSwapServerBatchService.FinalizationResult result = fixture.service.finalizePlayer(
                 fixture.playerId, fixture.endpoint, null, CloseCause.KEY_RELEASE, 30L);
         Assert.assertEquals(FinalizationStatus.RESTORED, result.status());
         Assert.assertEquals(1, fixture.inventory.syncCount);
-        Assert.assertSame(ORIGINAL, fixture.inventory.slots[0]);
+        Assert.assertSame(ORIGINAL, fixture.inventory.readInventorySlot(0));
+        Assert.assertTrue("已耗尽借用工具不能在归还时重建", fixture.inventory.readInventorySlot(9).isEmpty());
         Assert.assertNull(fixture.service.snapshot(fixture.playerId));
     }
 
@@ -249,24 +287,24 @@ public class AutoToolSwapServerBatchServiceTest {
         Fixture fixture = swappedFixture(60L);
         Object newEndpoint = new Object();
         FakeInventory cloneInventory = fixture.inventory.copy();
-        fixture.inventory.slots[0] = FOREIGN;
+        fixture.inventory.put(0, FOREIGN);
         fixture.inventories.put(newEndpoint, cloneInventory);
 
         AutoToolSwapServerBatchService.FinalizationResult result = fixture.service.finalizePlayer(
                 fixture.playerId, fixture.endpoint, newEndpoint, CloseCause.CLONE, 60L);
         Assert.assertEquals(FinalizationStatus.RESTORED, result.status());
-        Assert.assertSame(ORIGINAL, cloneInventory.slots[0]);
+        Assert.assertSame(ORIGINAL, cloneInventory.readInventorySlot(0));
         Assert.assertEquals(1, cloneInventory.syncCount);
-        Assert.assertSame(FOREIGN, fixture.inventory.slots[0]);
+        Assert.assertSame(FOREIGN, fixture.inventory.readInventorySlot(0));
     }
 
     @Test
     public void lifecycleSubscriptionRejectsStaleIdentityButForcedCleanupRestoresCurrentOwner() {
         Fixture fixture = new Fixture();
-        fixture.inventory.slots[0] = ORIGINAL;
-        fixture.inventory.slots[9] = TOOL_B;
+        fixture.inventory.put(0, ORIGINAL);
+        fixture.inventory.put(9, TOOL_B);
         fixture.source.candidateSlot = 9;
-        BatchToken token = fixture.begin(7L, 3, 70L);
+        BatchToken token = fixture.beginPool(7L, 3, 70L);
         Assert.assertEquals(PrepareResult.PROCEED,
                 fixture.service.prepareTarget(token, target(1), 70L));
         ChainEventBus bus = new ChainEventBus();
@@ -283,54 +321,70 @@ public class AutoToolSwapServerBatchServiceTest {
                 "forced-lifecycle", true, false));
         bus.drain();
         Assert.assertNull(fixture.service.snapshot(fixture.playerId));
-        Assert.assertSame(ORIGINAL, fixture.inventory.slots[0]);
+        Assert.assertSame(ORIGINAL, fixture.inventory.readInventorySlot(0));
         Assert.assertEquals(2, fixture.inventory.swapCount);
     }
 
     private static void assertMutationFailure(MutationMode mode, PrepareResult expected,
             boolean ledger, boolean dirty) {
         Fixture fixture = new Fixture();
-        fixture.inventory.slots[0] = ORIGINAL;
-        fixture.inventory.slots[9] = TOOL_B;
+        fixture.inventory.put(0, ORIGINAL);
+        fixture.inventory.put(9, TOOL_B);
         fixture.inventory.mode = mode;
         fixture.source.candidateSlot = 9;
-        PrepareResult result = fixture.service.prepareTarget(fixture.begin(0L, 1, 12L), target(1), 12L);
+        BatchToken token = fixture.beginPool(0L, 1, 12L);
+        PrepareResult result = fixture.service.prepareTarget(token, target(1), 12L);
 
         Assert.assertEquals(mode.name(), expected, result);
         Assert.assertEquals(mode.name(), 1, fixture.inventory.swapCount);
         Assert.assertEquals(mode.name(), ledger, fixture.service.snapshot(fixture.playerId).hasLedger());
         Assert.assertEquals(mode.name(), dirty, fixture.service.snapshot(fixture.playerId).visibilityDirty());
+        if (mode == MutationMode.THROW_POST) {
+            Assert.assertSame(TOOL_B, fixture.inventory.readInventorySlot(0));
+            Assert.assertSame(ORIGINAL, fixture.inventory.readInventorySlot(9));
+        } else {
+            AutoToolSwapStackState expectedHand = mode == MutationMode.THROW_PRE ? ORIGINAL : FOREIGN;
+            Assert.assertSame(expectedHand, fixture.inventory.readInventorySlot(0));
+            Assert.assertSame(TOOL_B, fixture.inventory.readInventorySlot(9));
+        }
     }
 
     private static Fixture swappedFixture(long tick) {
         Fixture fixture = new Fixture();
-        fixture.inventory.slots[0] = ORIGINAL;
-        fixture.inventory.slots[9] = TOOL_B;
+        fixture.inventory.put(0, ORIGINAL);
+        fixture.inventory.put(9, TOOL_B);
         fixture.source.candidateSlot = 9;
-        fixture.activeToken = fixture.begin(0L, 1, tick);
+        fixture.activeToken = fixture.beginPool(0L, 1, tick);
         Assert.assertEquals(PrepareResult.PROCEED,
                 fixture.service.prepareTarget(fixture.activeToken, target(1), tick));
         return fixture;
     }
 
-    private static ChainTarget target(int x) { return new ChainTarget(x, 64, 0); }
+    private static ChainTarget target(int x) {
+        return new ChainTarget(x, 64, 0);
+    }
 
     private static AutoToolSwapStackState stack(String role, String content, int durability) {
         return AutoToolSwapStackState.occupied(role,
                 AutoToolSwapContentFingerprint.fromContent(role, content), durability);
     }
 
-    private enum MutationMode { NORMAL, THROW_PRE, THROW_POST, THROW_UNKNOWN }
+    private enum MutationMode {
+        NORMAL,
+        THROW_PRE,
+        THROW_POST,
+        THROW_UNKNOWN
+    }
 
     private static final class Fixture {
         private final UUID playerId = UUID.randomUUID();
         private final Object endpoint = new Object();
         private final Object world = new Object();
-        private final java.util.Map<Object, FakeInventory> inventories =
-                new java.util.HashMap<Object, FakeInventory>();
+        private final Map<Object, FakeInventory> inventories = new HashMap<Object, FakeInventory>();
         private final FakeInventory inventory = new FakeInventory();
         private final FakeSource source = new FakeSource(world, inventory);
         private int factoryCreates;
+        private long authorizationId;
         private BatchToken activeToken;
         private final AutoToolSwapServerBatchService service = new AutoToolSwapServerBatchService(source,
                 new AutoToolSwapServerBatchService.InventoryFactory() {
@@ -342,13 +396,36 @@ public class AutoToolSwapServerBatchServiceTest {
                 });
 
         private Fixture() {
+            inventory.put(0, ORIGINAL);
             inventories.put(endpoint, inventory);
-            service.publishPolicy(1L, true, Collections.emptyList());
+            service.publishPolicy(1L, true, Collections.<ToolSelector>emptyList());
         }
 
-        private BatchToken begin(long roundId, int generation, long tick) {
-            return service.beginOrdinaryBatch(new BatchContext(playerId, endpoint, world, 0,
-                    generation, roundId, 0), tick);
+        private BatchContext context(long roundId, int generation) {
+            return new BatchContext(playerId, endpoint, world, 0, generation, roundId, 0);
+        }
+
+        private BatchToken beginPool(long roundId, int generation, long tick) {
+            MiningToolPolicy policy = MiningToolPolicy.of(MiningToolMode.TOOL_POOL, Arrays.asList(
+                    ToolSelectorParser.parse("mod:tool-b@*"), ToolSelectorParser.parse("mod:tool-c@*")));
+            BatchToken token = begin(roundId, generation, tick, policy);
+            Assert.assertNotNull("工具池场景必须实际进入已授权批次", token);
+            return token;
+        }
+
+        private BatchToken beginHeldOnly(long roundId, int generation, long tick) {
+            BatchToken token = begin(roundId, generation, tick, MiningToolPolicy.heldOnly());
+            Assert.assertNotNull("手持场景必须实际进入已授权批次", token);
+            return token;
+        }
+
+        private BatchToken begin(long roundId, int generation, long tick, MiningToolPolicy policy) {
+            BatchContext context = context(roundId, generation);
+            if (authorizationId == 0L) {
+                authorizationId = service.captureAuthorization(context, policy, tick);
+                Assert.assertTrue("动作窗口必须签发正数授权 id", authorizationId > 0L);
+            }
+            return service.beginOrdinaryBatch(context, tick, authorizationId);
         }
     }
 
@@ -357,7 +434,7 @@ public class AutoToolSwapServerBatchServiceTest {
         private final FakeInventory inventory;
         private int candidateSlot = -1;
         private AutoToolSwapStackState reportedCandidate;
-        private boolean handEligible;
+        private String harvestableRole = TOOL_B.roleKey();
         private boolean authority = true;
         private boolean targetMatches = true;
         private ScanStatus status = ScanStatus.READY;
@@ -369,21 +446,46 @@ public class AutoToolSwapServerBatchServiceTest {
         }
 
         @Override
-        public CandidateScan scan(Object endpoint, ChainTarget target,
-                java.util.List<club.heiqi.qz_miner.toolswap.ToolSelector> selectors) {
+        public CandidateScan inspectHand(Object endpoint, ChainTarget target) {
+            return facts(target, Collections.<CandidateSnapshot>emptyList());
+        }
+
+        @Override
+        public CandidateScan scan(Object endpoint, ChainTarget target, List<ToolSelector> selectors) {
             scanCount++;
-            if (status != ScanStatus.READY) return CandidateScan.classified(status, world, 0, 0);
-            java.util.List<CandidateSnapshot> candidates = new java.util.ArrayList<CandidateSnapshot>();
+            List<CandidateSnapshot> candidates = new ArrayList<CandidateSnapshot>();
             if (candidateSlot >= 0) {
-                AutoToolSwapStackState state = reportedCandidate == null
-                        ? inventory.slots[candidateSlot] : reportedCandidate;
-                candidates.add(new CandidateSnapshot(new ToolCandidate(candidateSlot,
-                        "mod:tool-" + candidateSlot, 0, Collections.<String>emptyList(),
-                        true, true, state.remainingDurability()), state));
+                CandidateSnapshot candidate = candidate(candidateSlot, reportedCandidate);
+                if (candidate != null) {
+                    candidates.add(candidate);
+                }
             }
-            return CandidateScan.ready(world, 0, 0,
-                    new TargetIdentity(1 + target.getX(), 0), inventory.slots[0],
-                    handEligible, candidates);
+            return facts(target, candidates);
+        }
+
+        @Override
+        public CandidateSnapshot inspectSlot(Object endpoint, ChainTarget target, int slot) {
+            return candidate(slot, null);
+        }
+
+        private CandidateScan facts(ChainTarget target, List<CandidateSnapshot> candidates) {
+            if (status != ScanStatus.READY) {
+                return CandidateScan.classified(status, world, 0, 0);
+            }
+            AutoToolSwapStackState hand = inventory.readInventorySlot(0);
+            return CandidateScan.ready(world, 0, 0, new TargetIdentity(1 + target.getX(), 0),
+                    hand, harvestableRole.equals(hand.roleKey()), candidates);
+        }
+
+        private CandidateSnapshot candidate(int slot, AutoToolSwapStackState reported) {
+            AutoToolSwapStackState state = reported == null ? inventory.readInventorySlot(slot) : reported;
+            if (state.isEmpty()) {
+                return null;
+            }
+            ToolCandidate candidate = new ToolCandidate(slot, state.roleKey(), 0,
+                    Collections.<String>emptyList(), true, harvestableRole.equals(state.roleKey()),
+                    state.remainingDurability());
+            return new CandidateSnapshot(candidate, state);
         }
 
         @Override
@@ -392,20 +494,44 @@ public class AutoToolSwapServerBatchServiceTest {
         }
 
         @Override
-        public boolean canHarvest(Object endpoint, ChainTarget target) { return authority; }
+        public boolean canHarvest(Object endpoint, ChainTarget target) {
+            return authority && harvestableRole.equals(inventory.readInventorySlot(0).roleKey());
+        }
+    }
+
+    /** 可变内容附着稳定实例；换槽只移动引用，耗尽与主动移走保持可区分。 */
+    private static final class FakeStack {
+        private AutoToolSwapStackState state;
+        private boolean consumed;
+
+        private FakeStack(AutoToolSwapStackState state) {
+            this.state = state;
+        }
     }
 
     private static final class FakeInventory implements AutoToolSwapInventoryPort {
-        private final AutoToolSwapStackState[] slots =
-                new AutoToolSwapStackState[AutoToolSwapProtocol.INVENTORY_SLOT_COUNT];
+        private final FakeStack[] slots = new FakeStack[AutoToolSwapProtocol.INVENTORY_SLOT_COUNT];
         private MutationMode mode = MutationMode.NORMAL;
         private boolean failSync;
         private int swapCount;
         private int rotateCount;
         private int syncCount;
 
-        private FakeInventory() {
-            java.util.Arrays.fill(slots, AutoToolSwapStackState.empty());
+        private void put(int slot, AutoToolSwapStackState state) {
+            slots[slot] = state.isEmpty() ? null : new FakeStack(state);
+        }
+
+        private void damage(int slot, int durability) {
+            FakeStack stack = slots[slot];
+            stack.state = AutoToolSwapStackState.occupied(stack.state.roleKey(),
+                    stack.state.contentFingerprint(), durability);
+        }
+
+        private void consume(int slot) {
+            FakeStack stack = slots[slot];
+            stack.consumed = true;
+            stack.state = AutoToolSwapStackState.empty();
+            slots[slot] = null;
         }
 
         private FakeInventory copy() {
@@ -414,32 +540,75 @@ public class AutoToolSwapServerBatchServiceTest {
             return copy;
         }
 
-        @Override public boolean isPlayerAlive() { return true; }
-        @Override public boolean isCreativeMode() { return false; }
-        @Override public boolean hasPersonalInventoryWindow0() { return true; }
-        @Override public boolean isCursorEmpty() { return true; }
-        @Override public int selectedHotbarSlot() { return 0; }
-        @Override public AutoToolSwapStackState readInventorySlot(int slot) { return slots[slot]; }
+        @Override
+        public boolean isPlayerAlive() {
+            return true;
+        }
+
+        @Override
+        public boolean isCreativeMode() {
+            return false;
+        }
+
+        @Override
+        public boolean hasPersonalInventoryWindow0() {
+            return true;
+        }
+
+        @Override
+        public boolean isCursorEmpty() {
+            return true;
+        }
+
+        @Override
+        public int selectedHotbarSlot() {
+            return 0;
+        }
+
+        @Override
+        public AutoToolSwapStackState readInventorySlot(int slot) {
+            return slots[slot] == null ? AutoToolSwapStackState.empty() : slots[slot].state;
+        }
+
+        @Override
+        public Object readStackIdentity(int slot) {
+            return slots[slot];
+        }
+
+        @Override
+        public boolean isStackConsumed(Object stackIdentity) {
+            return ((FakeStack) stackIdentity).consumed;
+        }
+
+        @Override
+        public boolean isStackBelowDurabilityReserve(Object stackIdentity) {
+            FakeStack stack = (FakeStack) stackIdentity;
+            return stack.consumed || !AutoToolUsabilityPolicy.hasDurabilityReserve(stack.state.remainingDurability());
+        }
 
         @Override
         public void swapInventorySlotsAtomically(int first, int second) {
             swapCount++;
-            if (mode == MutationMode.THROW_PRE) throw new IllegalStateException("pre");
+            if (mode == MutationMode.THROW_PRE) {
+                throw new IllegalStateException("pre");
+            }
             if (mode == MutationMode.THROW_UNKNOWN) {
-                slots[first] = FOREIGN;
+                put(first, FOREIGN);
                 throw new IllegalStateException("unknown");
             }
-            AutoToolSwapStackState value = slots[first];
+            FakeStack value = slots[first];
             slots[first] = slots[second];
             slots[second] = value;
-            if (mode == MutationMode.THROW_POST) throw new IllegalStateException("post");
+            if (mode == MutationMode.THROW_POST) {
+                throw new IllegalStateException("post");
+            }
         }
 
         @Override
         public void rotateInventorySlotsAtomically(int anchor, int oldCarrier, int nextCarrier) {
             rotateCount++;
-            AutoToolSwapStackState anchorValue = slots[anchor];
-            AutoToolSwapStackState oldValue = slots[oldCarrier];
+            FakeStack anchorValue = slots[anchor];
+            FakeStack oldValue = slots[oldCarrier];
             slots[anchor] = slots[nextCarrier];
             slots[oldCarrier] = anchorValue;
             slots[nextCarrier] = oldValue;
@@ -448,7 +617,9 @@ public class AutoToolSwapServerBatchServiceTest {
         @Override
         public void syncInventoryDifference() {
             syncCount++;
-            if (failSync) throw new IllegalStateException("sync");
+            if (failSync) {
+                throw new IllegalStateException("sync");
+            }
         }
     }
 }

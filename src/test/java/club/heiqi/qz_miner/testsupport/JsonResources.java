@@ -14,29 +14,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
-/**
- * 资源 JSON 的结构化读取入口（{@code mixins.*.json} 这类随 jar 发布的清单）。
- *
- * <p><b>为什么存在</b>：「某个 mixin 类是否登记在某张表里」是真实架构契约——登记错表
- * （client 表写进通用 {@code mixins}）会在服务端侧加载并崩溃，漏登记则静默不生效；
- * 但按 JSON 解析再判归属这件事原先在 3 个用例类里各写了一份内联副本（Gson 解析 + 抠数组 +
- * 简单名归一），口径迟早分叉。本类把「定位 → 解析 → 取数组 → 归一名」收敛成一份实现；
- * Gson 由 Forge 运行期提供，测试 JVM 已实测可用（与仓内既有用例同源）。</p>
- *
- * <p><b>能证伪什么</b>：删掉某张表或某个条目（归属断言立刻变红）；把条目从 client 表挪到
- * {@code mixins} / {@code server} 表；数组元素写成对象而非字符串（解析即失败，不给静默放行）；
- * JSON 语法损坏（解析失败带 label 抛出）。判定的是<strong>解析后的清单归属</strong>，
- * 与缩进、键序、注释、条目是否带子包前缀无关。</p>
- *
- * <p><b>守不到什么</b>：Mixin 运行期是否真的应用成功（那是 Mixin AP / 真机的职责，
- * 本类只看清单文本）；条目的拼写是否对应真实存在的类（字符串清单不认识类型）；
- * 非本模组的 JSON 资源语义；也不做 schema 校验——字段名写错会表现为「数组缺失」，
- * 调用方须用 {@link #hasArray} 把「清单必须声明该数组」单独钉住。</p>
- *
- * <p><b>服务哪些用例</b>：{@code mixins.AutoToolSwapMixinStructureTest}、
- * {@code mixins.ServerConfigurationManagerLifecycleMixinStructureTest}、
- * {@code chain.client.verify.HighlightWiringContractTest}。</p>
- */
+/** 解析随制品发布的 JSON 清单，供客户端/服务端归属等资源验证使用。 */
 public final class JsonResources {
 
     private JsonResources() {
@@ -64,11 +42,6 @@ public final class JsonResources {
                 // 只读资源，关闭失败无后续影响
             }
         }
-    }
-
-    /** 从仓库相对路径解析（工作目录逐级向上回溯，口径同 {@link JavaSourceSlices#readLocated(String)}）。 */
-    public static JsonObject readRepoFile(String relativePath) {
-        return parse(JavaSourceSlices.readLocated(relativePath), relativePath);
     }
 
     /** 解析 JSON 文本；{@code label} 用于失败消息（资源路径或清单名）。 */

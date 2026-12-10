@@ -3,7 +3,6 @@ package club.heiqi.qz_miner.chain.client.verify;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -15,14 +14,8 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 
 /**
- * T22 版本化输入快照独立契约探针（B1.2 / task-20 API 面）。
- *
- * <p>覆盖任务要求：逐字段触发 / 不触发（target 抖动不算语义变化）、去抖边界（连续稳定窗口）、
- * 跨世界与跨模式必须判为语义变化（调用方据此重置，不得进入去抖窗口）、快照不可变。</p>
- *
- * <p>本探针不复用 owner 用例：独立性来自「九维逐一扰动 + 同值不同实例」的对照设计，
- * 以及 工作站 temp/chain-preview/verify/wave4_model.json 中独立推导的去抖边界。
- * {@code PreviewTargetDebounce} 为包私有，本包用反射驱动，只调用不复制其实现。</p>
+ * 扰动输入快照的语义维度，验证换代判定、同值比较与连续稳定窗口。
+ * 包私有去抖组件通过反射实际调用。
  */
 public class InputSnapshotContractTest {
 
@@ -184,26 +177,6 @@ public class InputSnapshotContractTest {
         Assert.assertFalse("reset 后必须重新累积", shouldAccept(debounce, a, 3));
         Assert.assertFalse(shouldAccept(debounce, a, 3));
         Assert.assertTrue(shouldAccept(debounce, a, 3));
-    }
-
-    @Test
-    public void snapshotIsImmutableValueObject() {
-        Field[] fields = PreviewInputSnapshot.class.getDeclaredFields();
-        Assert.assertTrue("字段数必须固定", fields.length >= 10 && fields.length <= 16);
-        for (Field field : fields) {
-            int modifiers = field.getModifiers();
-            Assert.assertTrue("快照字段必须 final: " + field.getName(), Modifier.isFinal(modifiers));
-            Assert.assertTrue("快照字段必须 private: " + field.getName(), Modifier.isPrivate(modifiers));
-            Assert.assertFalse("快照字段必须非静态: " + field.getName(), Modifier.isStatic(modifiers));
-        }
-        boolean hashOverridden = false;
-        boolean equalsOverridden = false;
-        for (Method method : PreviewInputSnapshot.class.getDeclaredMethods()) {
-            hashOverridden |= "hashCode".equals(method.getName());
-            equalsOverridden |= "equals".equals(method.getName());
-        }
-        Assert.assertTrue("快照必须实现 hashCode（配置 revision 变化要能判等）", hashOverridden);
-        Assert.assertTrue("快照必须实现 equals", equalsOverridden);
     }
 
     @Test

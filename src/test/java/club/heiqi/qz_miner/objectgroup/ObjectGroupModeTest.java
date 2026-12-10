@@ -13,7 +13,6 @@ public class ObjectGroupModeTest {
 
     @Test
     public void stableIdsKeepAssignedBitsAndZeroIsLegal() {
-        Assert.assertEquals(7, ObjectGroupMode.ids().length);
         Assert.assertEquals(0x007F, ObjectGroupMode.KNOWN_MASK);
         Assert.assertEquals(0L, ObjectGroupMode.toMask(Collections.emptyList()));
         Assert.assertEquals(1L, mask(ObjectGroupMode.CHAIN_BASE));

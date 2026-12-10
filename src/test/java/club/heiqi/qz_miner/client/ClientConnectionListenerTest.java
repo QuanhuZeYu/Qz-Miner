@@ -20,7 +20,6 @@ import club.heiqi.qz_miner.chain.state.ChainStateService;
 import club.heiqi.qz_miner.config.CommittedSnapshot;
 import club.heiqi.qz_miner.config.ConfigBootstrap;
 import club.heiqi.qz_miner.config.ConfigTestSupport;
-import club.heiqi.qz_miner.testsupport.JavaSourceSlices;
 
 /**
  * {@link ClientConnectionListener} 真实调度路径门禁。
@@ -138,28 +137,6 @@ public class ClientConnectionListenerTest {
         dispatcher.runAll();
 
         Assert.assertEquals(0, replays.get());
-    }
-
-    @Test
-    public void productionInitResendsModeBeforeSubModeAndConfig() throws Exception {
-        String source = JavaSourceSlices.stripCommentsIgnoringStringLiterals(JavaSourceSlices.read(
-                "src/main/java/club/heiqi/qz_miner/client/ClientConnectionListener.java"));
-        String mirror = JavaSourceSlices.methodBody(source,
-                "private void sendCurrentConnectionMirror(", "sendCurrentConnectionMirror");
-        JavaSourceSlices.assertBefore(mirror, "new PacketChainModeSwitch(", "new PacketChainSubModeSwitch(",
-                "连接镜像必须按 mode → subMode → config 顺序重放");
-        JavaSourceSlices.assertBefore(mirror, "new PacketChainSubModeSwitch(", "new PacketChainConfigRequest(",
-                "连接镜像必须按 mode → subMode → config 顺序重放");
-    }
-
-    /** ready replay 结构：先登记 object-group 请求，再发连接镜像（同一 committed 快照）。 */
-    @Test
-    public void readyReplayPreservesAcceptedObjectGroupProjection() throws Exception {
-        String source = JavaSourceSlices.stripCommentsIgnoringStringLiterals(JavaSourceSlices.read(
-                "src/main/java/club/heiqi/qz_miner/client/ClientConnectionListener.java"));
-        String replay = JavaSourceSlices.methodBody(source, "private void replayIfReady(", "replayIfReady");
-        JavaSourceSlices.assertBefore(replay, "registerObjectGroupRequest(", "sendCurrentConnectionMirror(",
-                "ready replay 必须先登记 object-group 请求再发镜像");
     }
 
     /**

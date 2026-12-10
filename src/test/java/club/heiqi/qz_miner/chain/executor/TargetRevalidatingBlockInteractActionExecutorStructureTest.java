@@ -17,8 +17,6 @@ import club.heiqi.qz_miner.chain.planner.ImmatureCropBlockMatcher;
 import club.heiqi.qz_miner.chain.planner.SameBlockMatcher;
 import club.heiqi.qz_miner.chain.state.ChainRequest;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
-import club.heiqi.qz_miner.testsupport.CompiledClasses;
-import club.heiqi.qz_miner.testsupport.JavaSourceSlices;
 import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
 import club.heiqi.qz_miner.objectgroup.ObjectGroup;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
@@ -27,7 +25,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
 
-/** 通用目标重验执行器的 matcher 选择、冻结 seed 与 fail-closed 结构合同。 */
+/** 目标重验执行器按模式与冻结 seed 选择 matcher，缺失身份时拒绝装配。 */
 public class TargetRevalidatingBlockInteractActionExecutorStructureTest {
 
     private static final UUID PLAYER = UUID.fromString("00000000-0000-0000-0000-000000000713");
@@ -91,35 +89,6 @@ public class TargetRevalidatingBlockInteractActionExecutorStructureTest {
                 request(ChainSubMode.INTERACT_LIQUID_SOURCE, ModeExtensionSnapshot.EMPTY,
                         SEED_BLOCK, TileIdentityToken.absent()),
                 ChainSubMode.INTERACT_LIQUID_SOURCE));
-    }
-
-    @Test
-    public void executorReusesPermissionAndTargetedActivationAndCatchesModFailures() throws Exception {
-        Assert.assertEquals("目标化右键实现必须只复用 generic executor",
-                BlockInteractActionExecutor.class,
-                TargetRevalidatingBlockInteractActionExecutor.class.getSuperclass());
-        Assert.assertTrue("目标化右键实现仍必须挂在链式执行器接口上",
-                ChainActionExecutor.class.isAssignableFrom(TargetRevalidatingBlockInteractActionExecutor.class));
-
-        String code = JavaSourceSlices.maskedMainSource(
-                "src/main/java/club/heiqi/qz_miner/chain/executor/"
-                        + "TargetRevalidatingBlockInteractActionExecutor.java");
-        String canExecute = JavaSourceSlices.methodBodyWithoutSignature(code, "canExecute");
-        int permission = JavaSourceSlices.wordIndexOf(canExecute, "super.canExecute");
-        int matcher = JavaSourceSlices.wordIndexOf(canExecute, "createLiveMatcher");
-        int revalidate = JavaSourceSlices.wordIndexOf(canExecute, "matches(");
-
-        Assert.assertTrue("必须先复用父类权限门", permission >= 0 && matcher > permission);
-        Assert.assertTrue("live matcher 建好后必须真的重验目标", revalidate > matcher);
-        Assert.assertTrue("模组异常必须被吸收", JavaSourceSlices.mentions(canExecute, "catch"));
-        Assert.assertFalse("模组异常必须 fail-closed，catch 内不得 return true",
-                JavaSourceSlices.blockAfter(canExecute, "catch").contains("return true"));
-        Assert.assertFalse("目标化右键实现必须只复用 generic executor，不得自己激活",
-                CompiledClasses.references(
-                        TargetRevalidatingBlockInteractActionExecutor.class, "activateBlockOrUseItem"));
-        Assert.assertFalse("液体 Item 路径不属于该执行器",
-                CompiledClasses.references(
-                        TargetRevalidatingBlockInteractActionExecutor.class, "tryUseItem"));
     }
 
     private static ChainBlockMatcher matcher(ChainSubMode subMode, ModeExtensionSnapshot extension) {

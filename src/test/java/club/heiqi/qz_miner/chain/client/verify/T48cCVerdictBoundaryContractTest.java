@@ -7,17 +7,8 @@ import club.heiqi.qz_miner.chain.client.render.ChainPreviewShaderMatrixMath;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewShaderMatrixMath.MatrixVerdict;
 
 /**
- * T48c-C 相机矩阵判据的独立边界复算（task-49 增量复核，preview-verifier）。
- *
- * <p>与施工方测试的分工：施工方测试多为「源码片段断言」（读 .java 文本核对调用顺序），
- * 本类只走<b>公共 API 的行为断言</b>——给定矩阵，验证 {@code verifyCameraMatrices} 的结论。
- * 期望结论由我自己的独立实现（Python）先复算一遍再落地，不引用施工方断言。</p>
- *
- * <p><b>标【漏过】的用例是刻意的</b>：它们断言「当前语义=放行」，把残余风险锁在测试里，
- * 使将来收紧判据时会立刻红（而不是让「以为拦住了」的错觉留在报告里）。
- * 收紧落地后**pivot 为「已拦」并保留原意注释**：镜像一条已在 T48c-D 由 det(L) &gt; 0 手性检查关闭。</p>
- *
- * <p>矩阵约定与实现一致：列主序 float[16]；线性部分在列 0/1/2，平移列在下标 12/13/14。</p>
+ * 给定相机矩阵，验证合法相机、退化输入与现有容差边界的实际判定。
+ * 矩阵采用列主序 float[16]；线性部分在列 0/1/2，平移列在下标 12/13/14。
  */
 public class T48cCVerdictBoundaryContractTest {
 

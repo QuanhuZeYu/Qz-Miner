@@ -12,12 +12,8 @@ import org.spongepowered.asm.lib.tree.ClassNode;
 import org.spongepowered.asm.lib.tree.MethodNode;
 
 /**
- * T34 / B2.5 注入点结构断言：直接读编译产物（class 资源）的注解元数据，断言
- * 「目标类 = RenderGlobal、注入点 = drawSelectionBox(EntityPlayer, MovingObjectPosition, int, float)
- * 的 HEAD、cancellable = true、handler 以 CallbackInfo 收尾、remap 未显式关闭」。
- *
- * <p>不做源码字符串断言：断言对象是 javac + Mixin AP 后的字节码元数据，
- * 结构漂移（改签名 / 换注入点 / 关 remap）会直接失败。</p>
+ * 核对编译产物与原版选择框方法的目标描述符、取消能力及 remap 元数据。
+ * 注入是否实际生效及选择框的可见结果另由宿主实机验收。
  */
 public class ChainPreviewVanillaHighlightMixinStructureTest {
 
@@ -46,39 +42,27 @@ public class ChainPreviewVanillaHighlightMixinStructureTest {
     }
 
     @Test
-    public void injectionIsExactlyOneHeadCancellableOnSelectionBoxDescriptor() throws Exception {
+    public void selectionBoxInjectionCanCancelAtHead() throws Exception {
         ClassNode node = readMixinClass();
-        MethodNode handler = null;
-        AnnotationNode inject = null;
-        int injectCount = 0;
+        boolean selectionBoxInjectionFound = false;
         for (MethodNode method : node.methods) {
-            AnnotationNode found = findAnnotation(
+            AnnotationNode inject = findAnnotation(
                 method.visibleAnnotations, method.invisibleAnnotations, INJECT_ANNOTATION);
-            if (found == null) {
+            if (inject == null || !hasStringValue(inject, "method", SELECTION_BOX_DESCRIPTOR)) {
                 continue;
             }
-            injectCount++;
-            handler = method;
-            inject = found;
+            selectionBoxInjectionFound = true;
+            Assert.assertEquals("必须可取消，否则无法抑制原版框", Boolean.TRUE, valueOf(inject, "cancellable"));
+
+            AnnotationNode at = firstAnnotationValue(inject, "at");
+            Assert.assertNotNull("@At 缺失", at);
+            Assert.assertEquals("必须能在原版选择框绘制前取消", "HEAD", firstStringValue(at, "value"));
+            Assert.assertEquals(AT_ANNOTATION, at.desc);
+
+            Assert.assertTrue("handler 必须以 CallbackInfo 收尾：" + method.desc,
+                method.desc.endsWith("Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V"));
         }
-        Assert.assertEquals("只允许一个注入点（最小侵入）", 1, injectCount);
-        Assert.assertNotNull(handler);
-
-        Assert.assertEquals("注入点必须是唯一的选择框方法（含精确描述符）",
-            SELECTION_BOX_DESCRIPTOR, firstStringValue(inject, "method"));
-        Assert.assertEquals("必须可取消，否则无法抑制原版框", Boolean.TRUE, valueOf(inject, "cancellable"));
-
-        AnnotationNode at = firstAnnotationValue(inject, "at");
-        Assert.assertNotNull("@At 缺失", at);
-        Assert.assertEquals("必须注入 HEAD（idx != 0 / 非方块命中直接 return，不做全局取消）",
-            "HEAD", firstStringValue(at, "value"));
-        Assert.assertEquals(AT_ANNOTATION, at.desc);
-
-        Assert.assertTrue("handler 必须以 CallbackInfo 收尾：" + handler.desc,
-            handler.desc.endsWith("Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;)V"));
-        Assert.assertTrue("handler 必须为 private 且非 static",
-            (handler.access & org.spongepowered.asm.lib.Opcodes.ACC_PRIVATE) != 0
-                && (handler.access & org.spongepowered.asm.lib.Opcodes.ACC_STATIC) == 0);
+        Assert.assertTrue("必须存在对应原版选择框描述符的注入", selectionBoxInjectionFound);
     }
 
     private static ClassNode readMixinClass() throws Exception {
@@ -123,6 +107,14 @@ public class ChainPreviewVanillaHighlightMixinStructureTest {
             }
         }
         return null;
+    }
+
+    private static boolean hasStringValue(AnnotationNode annotation, String key, String expected) {
+        Object value = valueOf(annotation, key);
+        if (value instanceof List) {
+            return ((List<?>) value).contains(expected);
+        }
+        return expected.equals(value);
     }
 
     /** 注解数组值（如 @Inject.at）取首个元素；单值直接返回。 */

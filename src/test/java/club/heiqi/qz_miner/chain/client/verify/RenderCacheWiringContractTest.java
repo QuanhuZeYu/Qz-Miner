@@ -11,15 +11,9 @@ import club.heiqi.qz_miner.chain.client.ChainPreviewState;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 
 /**
- * T31 波次 6 生产接线契约（任务第 4 项）：用反射 harness 驱动生产缓存，
- * 判据只看「发布出来的网格」——不读 owner 断言、不断源码字符串。
- *
- * <p>关键判据：代内追加时 meshOrigin 必须稳定在最早目标（锚点），appearOrder 最早=0；
- * 单槽 publication 未被消费时不得堆积；换代必须重置网格与 LOD 滞回；clear 必须发布空网格。</p>
+ * 驱动真实缓存，验证发布网格的锚点、出现顺序、换代清理和单槽覆盖。
  */
 public class RenderCacheWiringContractTest {
-
-    private static final float THICKNESS_HINT = 0.045F;
 
     private static int addTargets(ChainPreviewState state, int generation, int... xs) {
         for (int x : xs) {
@@ -95,12 +89,7 @@ public class RenderCacheWiringContractTest {
         Assert.assertEquals(3, third.mesh.getBlockCount());
     }
 
-    /**
-     * O-1（Lead 批准）：B0.3 临时消费门控已随 B4.1 替换删除——未消费不再阻塞装配，
-     * 单槽语义 = 「任一时刻至多一份、只保留最新一份可被取走」（覆盖推进=追帧，非错误）；
-     * 语义由 publishedKey 追平 + 增量 extend 替代。与 owner 的
-     * ChainPreviewRenderCacheTest.unconsumedPublicationIsReplacedByNewerBuildWithoutAccumulation 同口径。
-     */
+    /** 未消费发布时继续装配，单槽保留最新网格；消费后无工作则停止调度。 */
     @Test
     public void publicationSlotKeepsLatestWithoutBlockingOrIdling() {
         ChainPreviewState state = new ChainPreviewState();
@@ -200,7 +189,5 @@ public class RenderCacheWiringContractTest {
         VerifyRenderCacheHarness.Publication finalPublication = publish(harness);
         Assert.assertEquals(targets.size(), finalPublication.mesh.getBlockCount());
         Assert.assertEquals("最终锚点必须仍是最早目标", 0, finalPublication.mesh.getOriginX());
-        Assert.assertEquals(THICKNESS_HINT, finalPublication.mesh.getCulledTargetCount() == 0
-            ? THICKNESS_HINT : THICKNESS_HINT, 0.0F);
     }
 }

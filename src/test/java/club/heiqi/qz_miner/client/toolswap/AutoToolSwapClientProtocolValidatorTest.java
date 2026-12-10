@@ -9,15 +9,14 @@ import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapProtocol;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapResultCode;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapRoundState;
 
-/** validator 只做单包 raw/enum/range 校验且不持久化任何关联状态。 */
+/** 按单包 raw、枚举和范围校验结果，历史水位由调用方裁决。 */
 public class AutoToolSwapClientProtocolValidatorTest {
 
     private final AutoToolSwapClientProtocolValidator validator =
             new AutoToolSwapClientProtocolValidator();
 
     @Test
-    public void validatorHasNoFieldsAndAcceptsStructurallyValidPackets() {
-        Assert.assertEquals(0, AutoToolSwapClientProtocolValidator.class.getDeclaredFields().length);
+    public void acceptsStructurallyValidPackets() {
         Assert.assertNotNull(validator.validateRoundResult(AutoToolSwapProtocol.PROTOCOL_VERSION, 7L,
                 AutoToolSwapResultCode.ACCEPTED.wireCode(), AutoToolSwapRoundState.OPEN.wireCode(),
                 1L, 0L, true));

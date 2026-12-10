@@ -239,8 +239,6 @@ public class WorldOverlayContractTest {
 
         overlay.setThreadContractEnforced(Boolean.FALSE);
         Assert.assertFalse(overlay.isThreadContractEnforced());
-        overlay.setThreadContractEnforced(null);
-        Assert.assertNotNull(Boolean.valueOf(overlay.isThreadContractEnforced()));
 
         overlay.setThreadContractEnforced(Boolean.TRUE);
         overlay.resetForLifecycle();

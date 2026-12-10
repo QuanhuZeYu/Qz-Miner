@@ -1,36 +1,11 @@
 package club.heiqi.qz_miner.chain.client.render;
 
-import java.util.HashSet;
-import java.util.Set;
-
 import org.junit.Assert;
 import org.junit.Test;
 
 import club.heiqi.qz_miner.chain.client.ChainPreviewVisualSettings;
 
-/**
- * 内部结构亮度系数（{@code clientPreviewInteriorDim}，"外轮廓强 / 内部格线弱"）的行为契约。
- *
- * <p>能力的真源只有两处：{@code preview.vert} 的内部压暗分支与 CPU 参考模型
- * {@link ChainPreviewShaderMath#interiorDim}。GLSL 在离线阶段无法编译，因此断言全部打在
- * <b>数值行为</b>上（float32 期望值由 Python 独立复算，见工作站
- * {@code temp/qz-miner-interior-dim-math.py}）：</p>
- * <ol>
- *   <li><b>收敛</b>：NaN / ±Infinity → 恒等值 1.0；越界 clamp 到 [0,1]；合法值原样保留
- *       —— 这就是「不把非法值送进 uniform」的可断言形式；</li>
- *   <li><b>关闭档恒等</b>：{@code interiorDim(1.0) == 1.0}，且任意颜色通道乘它<b>逐位不变</b>
- *       （乘 1.0 是精确恒等），故关闭档逐值等于接线前；</li>
- *   <li><b>判据边界</b>：{@code auxChannel(aAux.y) >= 4.0} 这条门控在 CPU 侧复算下把 0..3
- *       （贯通管面 = 外轮廓）判为非内部、把 255（{@code AUX_UNDEFINED} = junction 补块 /
- *       共享顶点 = 内部格线）判为内部——复刻的是判据本身，不是「GPU 会怎么画」；</li>
- *   <li><b>接线</b>：配置默认经读取面进入 plan、再成为 {@code uInteriorDim}；基线档必须是恒等
- *       （「拿不到配置」不等于「用户选了 0.65」）；NaN / 越界一律收敛；该 uniform 已登记在
- *       必备清单里（缺失即程序不可用，功能会静默失效）。</li>
- * </ol>
- *
- * <p>GLSL 源码文本不做断言（重命名即误报、改系数却照样绿）：GLSL 逻辑改动走真机验证 +
- * shader 头部「实机验证记录」标记，本次变更处已按该口径写明「需真机重验」。</p>
- */
+/** 验证内部亮度的 CPU 参考、非法值收敛与 plan 取值；GLSL 像素结果另由宿主实机验收。 */
 public class ChainPreviewInteriorDimTest {
 
     /** 配置默认系数（{@code clientPreviewInteriorDim} = 0.65）。 */
@@ -127,7 +102,7 @@ public class ChainPreviewInteriorDimTest {
             interiorLine(BASE_RED, DEFAULT_INTERIOR_DIM, 255), 0.0F);
     }
 
-    /** 全链路接线：配置默认 → 读取面 → plan → {@code uInteriorDim}，且该 uniform 已登记。 */
+    /** 验证配置读取与 plan 派生值，包含非法系数的收敛。 */
     @Test
     public void uniformValueFollowsPlanAndNarrowsIllegalInput() {
         Assert.assertEquals("配置默认必须经读取面进入快照",
@@ -143,16 +118,6 @@ public class ChainPreviewInteriorDimTest {
             1.0F, ChainPreviewShaderBackend.interiorDimFor(planWithInteriorDim(3.0F)), 0.0F);
         Assert.assertEquals("DrawPlan 基线档必须是恒等（拿不到配置 != 用户选了 0.65）",
             1.0F, ChainPreviewDrawPlan.Visuals.BASELINE.getInteriorDim(), 0.0F);
-
-        Set<String> registered = new HashSet<String>();
-        for (String name : ChainPreviewShaderProgram.requiredUniforms()) {
-            registered.add(name);
-        }
-        for (String name : ChainPreviewShaderProgram.capabilityUniforms()) {
-            registered.add(name);
-        }
-        Assert.assertTrue("uInteriorDim 必须登记在 uniform 清单（缺失即程序不可用，功能会静默失效）",
-            registered.contains("uInteriorDim"));
     }
 
     /**

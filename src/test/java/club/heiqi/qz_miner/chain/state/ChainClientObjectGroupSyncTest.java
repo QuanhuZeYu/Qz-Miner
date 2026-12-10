@@ -1,15 +1,16 @@
 package club.heiqi.qz_miner.chain.state;
 
-import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.Assert;
 import org.junit.Test;
 
 import club.heiqi.qz_miner.config.CommittedSnapshot;
 import club.heiqi.qz_miner.config.CommittedSnapshotTestFactory;
-import club.heiqi.qz_miner.objectgroup.ObjectGroup;
-import club.heiqi.qz_miner.objectgroup.ObjectGroupParser;
+import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupRuleSet;
 
 /** 客户端对象组确认的提交快照、乱序、内容和重连回归。 */
@@ -40,12 +41,14 @@ public class ChainClientObjectGroupSyncTest {
         Assert.assertTrue(state.isObjectGroupSyncAccepted());
         ObjectGroupRuleSet frozen = state.getServerObjectGroups();
 
-        state.registerObjectGroupRequest(1L, snapshot(6L, ObjectGroupRuleSet.EMPTY));
+        CommittedSnapshot cleared = snapshot(6L, Collections.<Map<String, Object>>emptyList());
+        state.registerObjectGroupRequest(1L, cleared);
         Assert.assertFalse(state.isObjectGroupSyncAccepted());
         Assert.assertSame("已冻结规则仍是原不可变值", old.snapshot.objectGroups, frozen);
         Assert.assertTrue(state.applyObjectGroupSyncResult(1L, 6L, 6L, true, 0));
         Assert.assertTrue(state.isObjectGroupSyncAccepted());
-        Assert.assertSame(ObjectGroupRuleSet.EMPTY, state.getServerObjectGroups());
+        Assert.assertSame(cleared.snapshot.objectGroups, state.getServerObjectGroups());
+        Assert.assertTrue(state.getServerObjectGroups().groups().isEmpty());
     }
 
     @Test
@@ -88,13 +91,15 @@ public class ChainClientObjectGroupSyncTest {
         Assert.assertSame(newer.snapshot.objectGroups, state.getServerObjectGroups());
     }
 
-    private static CommittedSnapshot snapshot(long epoch, ObjectGroupRuleSet rules) {
-        return CommittedSnapshotTestFactory.create(epoch, rules);
+    private static CommittedSnapshot snapshot(long epoch, List<Map<String, Object>> groups) {
+        return CommittedSnapshotTestFactory.create(epoch, groups);
     }
 
-    private static ObjectGroupRuleSet rules(String id, String selector) {
-        return new ObjectGroupRuleSet(Collections.singletonList(new ObjectGroup(
-                id, Collections.singletonList(club.heiqi.qz_miner.objectgroup.ObjectGroupMode.CHAIN_BASE), 1L,
-                Arrays.asList(ObjectGroupParser.parseSelector(selector)))));
+    private static List<Map<String, Object>> rules(String id, String selector) {
+        Map<String, Object> group = new LinkedHashMap<String, Object>();
+        group.put("id", id);
+        group.put("modes", Collections.singletonList(ObjectGroupMode.CHAIN_BASE));
+        group.put("members", Collections.singletonList(selector));
+        return Collections.singletonList(group);
     }
 }

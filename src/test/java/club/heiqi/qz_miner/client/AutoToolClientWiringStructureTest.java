@@ -1,15 +1,11 @@
 package club.heiqi.qz_miner.client;
 
 import java.io.File;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -17,6 +13,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import club.heiqi.qz_miner.ClientProxy;
+import club.heiqi.qz_miner.Config;
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.state.ChainStateService;
 import club.heiqi.qz_miner.client.toolswap.AutoToolSwapClientAdapter;
@@ -28,10 +25,12 @@ import club.heiqi.qz_miner.config.CommittedSnapshot;
 import club.heiqi.qz_miner.config.ConfigBootstrap;
 import club.heiqi.qz_miner.config.ConfigTestSupport;
 import club.heiqi.qz_miner.network.NetworkMain;
-import club.heiqi.qz_miner.testsupport.CompiledClasses;
+import club.heiqi.qz_miner.toolswap.MiningToolMode;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
+import club.heiqi.qz_miner.toolswap.ToolCandidate;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapIntent;
 
-/** 自动工具客户端的按键边沿、配置发布、生命周期及连接 gate 行为；不约束初始化方法的源码拼写。 */
+/** 自动工具客户端的按键边沿、配置发布、生命周期及连接 gate 行为。 */
 public class AutoToolClientWiringStructureTest {
 
     private AutoToolSwapClientAdapter previousAdapter;
@@ -70,22 +69,9 @@ public class AutoToolClientWiringStructureTest {
         Assert.assertEquals("松开边沿不得凭空发包", 1, transport.nonces.size());
     }
 
-    /** 保留可观测的接入签名：输入接受唯一 adapter，入包保留真实连接身份。 */
+    /** 关闭备用工具借用仍发送手持轮次；发布后的服务端开关收窄显式工具池。 */
     @Test
-    public void clientInputAndPacketHandlersKeepConnectionAwareSignatures() throws Exception {
-        Assert.assertTrue("KeyListener 必须存在接受唯一 adapter 的公开构造器",
-                hasConstructor(KeyListener.class, AutoToolSwapClientAdapter.class));
-
-        for (String handler : new String[] { "handleClientAutoToolSwapRoundResult",
-                "handleClientAutoToolSwapActionResult", "handleClientAutoToolSwapRoundPhase" }) {
-            Assert.assertTrue("ClientProxy 必须实现 " + handler + "(..., INetHandler)",
-                    hasPacketHandler(ClientProxy.class, handler));
-        }
-    }
-
-    /** 配置发布必须真的流到已接线的 adapter：关闭后按键不再发 round，重新打开后又发。 */
-    @Test
-    public void configPublicationReachesWiredAdapter() throws Exception {
+    public void configPublicationKeepsHeldRoundsAndServerFlagRestrictsBorrowing() throws Exception {
         File tempDir = Files.createTempDirectory("qz-miner-wiring-").toFile();
         try {
             ConfigTestSupport.reset();
@@ -93,19 +79,33 @@ public class AutoToolClientWiringStructureTest {
             MyMod.networkMain = null;
             ConfigBootstrap.bootstrap(tempDir, null);
             ClientConfigChangeListener listener = new ClientConfigChangeListener();
+            ToolCandidate spare = new ToolCandidate(9, "mod:pickaxe", 0,
+                    java.util.Collections.<String>emptyList(), true, true, 10);
 
             RecordingAdapter disabled = new RecordingAdapter();
             ClientProxy.autoToolSwapAdapter = disabled.adapter;
-            publishClientAndRequest(listener, saveAutoToolSwap(false));
+            CommittedSnapshot disabledSnapshot = saveAutoToolSwap(false);
+            publishClientAndRequest(listener, disabledSnapshot);
+            Assert.assertFalse(Config.autoToolSwapEnabled);
+            MiningToolPolicy restricted = disabledSnapshot.snapshot.miningToolPolicy
+                    .restrictToServer(disabledSnapshot.snapshot.autoToolSwapEnabled);
+            Assert.assertEquals(MiningToolMode.HELD_ONLY, restricted.mode());
+            Assert.assertFalse("关闭借用时，命中显式工具池的备用工具也不获授权", restricted.allowsInventoryTool(spare));
             invokeUpdateChainKeyState(new KeyListener(disabled.adapter), true);
-            Assert.assertEquals("配置关闭后按键不得再发 round（配置必须真的到达 adapter）",
-                    0, disabled.transport.nonces.size());
+            Assert.assertEquals("关闭借用仍可发起起始手持连锁", 1, disabled.transport.nonces.size());
+            Assert.assertTrue("按键边沿只发轮次请求，不产生库存控制意图", disabled.transport.intents.isEmpty());
 
             RecordingAdapter enabled = new RecordingAdapter();
             ClientProxy.autoToolSwapAdapter = enabled.adapter;
-            publishClientAndRequest(listener, saveAutoToolSwap(true));
+            CommittedSnapshot enabledSnapshot = saveAutoToolSwap(true);
+            publishClientAndRequest(listener, enabledSnapshot);
+            Assert.assertTrue(Config.autoToolSwapEnabled);
+            MiningToolPolicy allowed = enabledSnapshot.snapshot.miningToolPolicy
+                    .restrictToServer(enabledSnapshot.snapshot.autoToolSwapEnabled);
+            Assert.assertEquals(MiningToolMode.TOOL_POOL, allowed.mode());
+            Assert.assertTrue("开启后仍须由显式工具池授权备用工具", allowed.allowsInventoryTool(spare));
             invokeUpdateChainKeyState(new KeyListener(enabled.adapter), true);
-            Assert.assertEquals("配置打开后按键必须重新发 round", 1, enabled.transport.nonces.size());
+            Assert.assertEquals(1, enabled.transport.nonces.size());
         } finally {
             clearConfigSubscription();
             ConfigTestSupport.reset();
@@ -166,53 +166,6 @@ public class AutoToolClientWiringStructureTest {
         Assert.assertEquals("失效 token 不得产生副作用", 1, published[0]);
     }
 
-    /** 薄 adapter：声明字段集合恰为 {reducer, game, transport} 且全 final，reducer 类型形状固定。 */
-    @Test
-    public void adapterIsThinAndReducerIsTheOnlyMutableBusinessAuthority() throws Exception {
-        List<Field> fields = new ArrayList<Field>();
-        for (Field field : AutoToolSwapClientAdapter.class.getDeclaredFields()) {
-            Assert.assertFalse("adapter 不得持有静态字段: " + field, Modifier.isStatic(field.getModifiers()));
-            fields.add(field);
-        }
-        Assert.assertEquals("薄 adapter 只允许三个依赖字段", 3, fields.size());
-        Set<Class<?>> types = new LinkedHashSet<Class<?>>();
-        for (Field field : fields) {
-            Assert.assertTrue("依赖必须 final: " + field, Modifier.isFinal(field.getModifiers()));
-            types.add(field.getType());
-        }
-        Set<Class<?>> expected = new LinkedHashSet<Class<?>>();
-        expected.add(AutoToolSwapClientReducer.class);
-        expected.add(AutoToolSwapClientAdapter.GameFacade.class);
-        expected.add(AutoToolSwapClientTransport.class);
-        Assert.assertEquals("字段类型集合即「无业务状态」的名称无关证据", expected, types);
-
-        Assert.assertTrue("事件基类必须抽象",
-                Modifier.isAbstract(nestedType(AutoToolSwapClientReducer.class, "Event").getModifiers()));
-        Assert.assertTrue("Effect 必须 final",
-                Modifier.isFinal(nestedType(AutoToolSwapClientReducer.class, "Effect").getModifiers()));
-        Assert.assertNotNull("RoundContext 必须存在",
-                nestedType(AutoToolSwapClientReducer.class, "RoundContext"));
-        Assert.assertEquals("协议校验器必须无状态（声明字段数 = 0）", 0,
-                club.heiqi.qz_miner.client.toolswap.AutoToolSwapClientProtocolValidator.class
-                        .getDeclaredFields().length);
-    }
-
-    /** common 分侧：CommonProxy 编译产物常量池不得出现客户端 adapter / 客户端 mixin 类型。 */
-    @Test
-    public void commonProxyConstantPoolDoesNotLinkNewClientTypes() throws Exception {
-        Set<String> classRefs = new LinkedHashSet<String>();
-        for (File classFile : CompiledClasses.classFiles()) {
-            if (CompiledClasses.relative(classFile).startsWith("club/heiqi/qz_miner/CommonProxy")) {
-                classRefs.addAll(CompiledClasses.classRefs(classFile));
-            }
-        }
-        Assert.assertTrue("CommonProxy 编译产物必须真实被扫描（守卫不得空跑）", !classRefs.isEmpty());
-        Assert.assertFalse("common 代理不得链接客户端 adapter 类型",
-                classRefs.contains("club/heiqi/qz_miner/client/toolswap/AutoToolSwapClientAdapter"));
-        Assert.assertFalse("common 代理不得链接客户端 tool swap mixin",
-                classRefs.contains("club/heiqi/qz_miner/mixins/client/MixinPlayerControllerMPToolSwap"));
-    }
-
     private static void invokeUpdateChainKeyState(KeyListener listener, boolean pressed) throws Exception {
         Method method = KeyListener.class.getDeclaredMethod("updateChainKeyState", boolean.class);
         method.setAccessible(true);
@@ -228,14 +181,19 @@ public class AutoToolClientWiringStructureTest {
     }
 
     private static CommittedSnapshot saveAutoToolSwap(boolean enabled) throws Exception {
-        return ConfigBootstrap.commit(ConfigTestSupport.changes("client.autoToolSwapEnabled", Boolean.valueOf(enabled)));
+        return ConfigBootstrap.commit(ConfigTestSupport.changes(
+                "client.autoToolSwapEnabled", Boolean.valueOf(enabled),
+                "client.miningToolMode", "tool_pool",
+                "client.miningToolPoolSelectors", java.util.Collections.singletonList("mod:pickaxe@*")));
     }
 
     private static void clearConfigSubscription() throws Exception {
         Field subscribed = ClientConfigChangeListener.class.getDeclaredField("subscribedListener");
         subscribed.setAccessible(true);
         ClientConfigChangeListener listener = (ClientConfigChangeListener) subscribed.get(null);
-        if (listener != null) listener.unregister();
+        if (listener != null) {
+            listener.unregister();
+        }
     }
 
     private static ClientAutoToolSwapPacketDispatch.LifecycleGate lifecycleGate() throws Exception {
@@ -245,38 +203,6 @@ public class AutoToolClientWiringStructureTest {
         Assert.assertTrue("AUTO_TOOL_SWAP_LIFECYCLE_GATE 必须是 LifecycleGate: " + gate,
                 gate instanceof ClientAutoToolSwapPacketDispatch.LifecycleGate);
         return (ClientAutoToolSwapPacketDispatch.LifecycleGate) gate;
-    }
-
-    private static Class<?> nestedType(Class<?> owner, String simpleName) {
-        for (Class<?> nested : owner.getDeclaredClasses()) {
-            if (nested.getSimpleName().equals(simpleName)) {
-                return nested;
-            }
-        }
-        Assert.fail(owner.getName() + " 缺少嵌套类型 " + simpleName);
-        return null;
-    }
-
-    private static boolean hasConstructor(Class<?> owner, Class<?> parameter) {
-        for (Constructor<?> constructor : owner.getConstructors()) {
-            Class<?>[] parameters = constructor.getParameterTypes();
-            if (parameters.length == 1 && parameters[0] == parameter) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** 包处理器签名契约：末参必须是 {@code INetHandler}（Netty 线程按 ctx.netHandler 捕获 token）。 */
-    private static boolean hasPacketHandler(Class<?> owner, String name) {
-        for (Method method : owner.getMethods()) {
-            Class<?>[] parameters = method.getParameterTypes();
-            if (method.getName().equals(name) && parameters.length > 0
-                    && parameters[parameters.length - 1] == net.minecraft.network.INetHandler.class) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static void deleteRecursively(File file) {

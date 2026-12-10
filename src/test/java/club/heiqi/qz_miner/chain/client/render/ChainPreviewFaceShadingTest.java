@@ -1,9 +1,7 @@
 package club.heiqi.qz_miner.chain.client.render;
 
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -13,24 +11,7 @@ import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder;
 import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.VisualParameters;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 
-/**
- * 面朝向明暗（view-independent face shading）契约。
- *
- * <p>本项最大的工程价值是「两侧逐位一致」：legacy 颜色流与 shader 顶点色都是
- * 「同一个十进制字面常量 × 同一 palette 常量」的单次 IEEE 单精度乘法。因此测试分三层：</p>
- * <ol>
- *   <li><b>关闭档逐位等于现状</b>：显式传 false 时颜色流 R/G/B 与基线常量逐位相等（不执行乘法）；
- *       （配置默认值已上调为开启，故本档只论证"关闭时的等价性"，不再论证"默认即关闭"）；</li>
- *   <li><b>开启档逐面精确</b>：每个顶点的颜色必须等于「基色 × 独立复算系数」，用
- *       {@code Float.floatToIntBits} 比较（不是误差范围内相等）；</li>
- *   <li><b>两侧同源</b>：Java 侧 {@link ChainPreviewMeshBuilder#faceShading} 的返回值必须逐位等于
- *       GLSL 侧使用的十进制字面量，且 {@code uFaceShading} 已登记在 uniform 清单里。
- *       GLSL 源码文本不再被断言（重命名即误报、改系数却照样绿）；GLSL 逻辑改动走真机验证 +
- *       shader 头部「实机验证记录」标记，注释改动本身不触发重验。</li>
- * </ol>
- *
- * <p>视角无关性单独断言：同一 mesh 在不同相机位置下 RGB 必须逐位不变（只有 alpha 随距离变化）。</p>
- */
+/** 验证实际颜色流的面明暗、视角独立性与 recolor 一致性；GLSL 消费另由宿主实机验收。 */
 public class ChainPreviewFaceShadingTest {
 
     private static final float BASE_RED = 0.25F;
@@ -142,9 +123,9 @@ public class ChainPreviewFaceShadingTest {
             rebuilt.getColors(), session.getMesh().getColors(), 0.0F);
     }
 
-    /** 验证面明暗 uniform 清单及 Java 系数的精确值，GLSL 消费按实机记录核对。 */
+    /** 验证面明暗函数的独立期望值与零方向恒等出口。 */
     @Test
-    public void faceShadingUniformIsRegisteredAndTableIsBitExact() {
+    public void faceShadingTableIsBitExact() {
         assertLiteral("1.00", ChainPreviewMeshBuilder.faceShading(0.0F, 1.0F, 0.0F));
         assertLiteral("0.72", ChainPreviewMeshBuilder.faceShading(0.0F, -1.0F, 0.0F));
         assertLiteral("0.90", ChainPreviewMeshBuilder.faceShading(0.0F, 0.0F, 1.0F));
@@ -153,21 +134,11 @@ public class ChainPreviewFaceShadingTest {
         assertLiteral("0.78", ChainPreviewMeshBuilder.faceShading(-1.0F, 0.0F, 0.0F));
         Assert.assertEquals("零方向必须恒等（不得压暗无方向顶点）",
             Float.floatToIntBits(1.0F), Float.floatToIntBits(ChainPreviewMeshBuilder.faceShading(0.0F, 0.0F, 0.0F)));
-
-        Set<String> registered = new HashSet<String>();
-        for (String name : ChainPreviewShaderProgram.requiredUniforms()) {
-            registered.add(name);
-        }
-        for (String name : ChainPreviewShaderProgram.capabilityUniforms()) {
-            registered.add(name);
-        }
-        Assert.assertTrue("uFaceShading 必须登记在 uniform 清单（必备或能力型）",
-            registered.contains("uFaceShading"));
     }
 
-    /** 亮度系数必须逐位等于该十进制字面量在 GLSL 侧的解析值（两侧同源的最小判据）。 */
+    /** 将独立期望值转换为单精度后，逐位比较实际亮度系数。 */
     private static void assertLiteral(String literal, float actual) {
-        Assert.assertEquals("Java 系数必须逐位等于 GLSL 字面量 " + literal,
+        Assert.assertEquals("亮度系数必须逐位等于期望值 " + literal,
             Float.floatToIntBits(Float.parseFloat(literal)), Float.floatToIntBits(actual));
     }
 

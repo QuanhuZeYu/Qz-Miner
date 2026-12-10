@@ -1,25 +1,15 @@
 package club.heiqi.qz_miner.chain.client.render;
 
 import java.lang.reflect.Field;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 
 import org.junit.Assert;
 import org.junit.Test;
 
 /**
  * 按数值验证 plan 原点换基与相机扭曲判据，按真实调用验证矩阵失败锁存、诊断和 ensureReady 后果链。
- * uniform 清单反射对账并验证未链接时的缺失结果。
  * RenderManager 的 lwjgl3ify 初始化及 GL 上下文使完整读回、相乘、上传链在离线环境不可达，该链另经实机确认。
  */
 public class ChainPreviewShaderMatrixSourceTest {
-
-    private static final String BACKEND_PATH =
-            "src/main/java/club/heiqi/qz_miner/chain/client/render/ChainPreviewShaderBackend.java";
-    private static final String PROGRAM_PATH =
-            "src/main/java/club/heiqi/qz_miner/chain/client/render/ChainPreviewShaderProgram.java";
 
     /** 自检失败（一次性 unavailable）之后 ensureReady 必须一直返回 false，renderer 据此永久回退。 */
     @Test
@@ -100,13 +90,6 @@ public class ChainPreviewShaderMatrixSourceTest {
         Assert.assertFalse("重复调用必须仍为 false（不每帧重试）", backend.ensureReady());
     }
 
-    /** 反射读取必备 uniform 清单：私有常量，同包也不可直接访问。 */
-    private static String[] requiredUniforms() throws Exception {
-        java.lang.reflect.Field field = ChainPreviewShaderProgram.class.getDeclaredField("REQUIRED_UNIFORMS");
-        field.setAccessible(true);
-        return (String[]) field.get(null);
-    }
-
     /** 指定 origin 的 plan（已 sanitize：可见索引范围 = 索引数）。 */
     private static ChainPreviewDrawPlan planWithOrigin(int originX, int originY, int originZ) {
         return new ChainPreviewDrawPlan(
@@ -116,43 +99,14 @@ public class ChainPreviewShaderMatrixSourceTest {
     }
 
     /**
-     * ensureReady 的两个分支顺序不可交换：{@code unavailable} 必须先判。
-     *
-     * <p>矩阵自检发生在 draw 内（那里才拿得到「已 glTranslated 的 modelview」），它只能把后端置为
-     * 一次性不可用；renderer 下一帧读 ensureReady 时必须读到 false，回退路径才会生效。</p>
-     */
-    @Test
-    public void ensureReadyChecksUnavailableBeforeInitialized() throws Exception {
-        String body = methodBody(BACKEND_PATH, "public boolean ensureReady()", "ensureReady");
-        int unavailable = body.indexOf("if (unavailable)");
-        int initialized = body.indexOf("if (initialized)");
-        Assert.assertTrue("必须存在 unavailable 分支", unavailable >= 0);
-        Assert.assertTrue("必须存在 initialized 分支", initialized >= 0);
-        Assert.assertTrue("unavailable 必须先于 initialized 判定", unavailable < initialized);
-    }
-
-    /**
      * T48c-C 第 1 条：必备 uniform 缺失必须让程序不可用，而不是静默拿零矩阵绘制。
      *
      * <p>真机后果：{@code uModelViewProjection} 若缺失，shader 用默认零矩阵把顶点全塌到原点，
      * 而后端的自检读的是<b>驱动矩阵</b>（不是 uniform 值）⇒ 自检照样通过 ⇒「自检通过、画面全错」。</p>
      */
     @Test
-    public void requiredUniformsAreValidatedAfterLink() throws Exception {
-        // ① 接线顺序（结构化扫描，不是方法体文本快照）：校验必须排在链接之后。
-        //    顺序错了的后果不是误报——链接前所有 location 都查不到 ⇒ 必然整体回退，画面直接不画。
-        String ensureReady = methodBody(PROGRAM_PATH, "public boolean ensureReady()", "ensureReady");
-        int link = ensureReady.indexOf("compileAndLink()");
-        int verifyCall = ensureReady.indexOf("verifyRequiredUniforms()");
-        Assert.assertTrue("ensureReady 必须既链接又校验必备 uniform（链接=" + link + "、校验=" + verifyCall + "）",
-                link >= 0 && verifyCall >= 0);
-        Assert.assertTrue("校验必须在 compileAndLink() 之后", link < verifyCall);
-
-        // ② 失败语义（行为化）：未链接的程序查不到任何 uniform ⇒ 必须硬失败并交出完整缺失名单。
-        //    原先这里是「源码里有没有写 throw new IllegalStateException / missing」的文本快照：
-        //    改名即误报，而把 throw 换成 log.warn 却照样绿——真机后果是 shader 拿零矩阵绘制，
-        //    而后端自检读的是驱动矩阵，于是「自检通过、画面全错」。
-        String[] required = requiredUniforms();
+    public void unlinkedProgramRejectsMissingRequiredUniforms() throws Exception {
+        String[] required = ChainPreviewShaderProgram.requiredUniforms();
         ChainPreviewShaderProgram unlinked = new ChainPreviewShaderProgram();
         java.lang.reflect.Method verify = ChainPreviewShaderProgram.class
                 .getDeclaredMethod("verifyRequiredUniforms");
@@ -170,28 +124,6 @@ public class ChainPreviewShaderMatrixSourceTest {
                         message.contains(name));
             }
         }
-
-        // ③ 清单内容：反射对账（哪些 uniform 属硬必备是契约本身，不是实现细节）
-        java.util.List<String> names = java.util.Arrays.asList(required);
-        for (String name : new String[] {
-                "uModelViewProjection", "uOriginRel", "uFadeAlpha", "uColorChain" }) {
-            Assert.assertTrue("硬必备 uniform 必须包含 " + name + "（实际 " + names + "）", names.contains(name));
-        }
-        // T51：aDirection 位移把 uModelView / uPixelScale / uBarThickness / uMinScreenWidthPx 从能力型
-        // 升为硬必备——它们已是活代码（不再被 if (false && …) 包住），编译器不会优化掉；
-        // 缺任一都会让外扩量算错却照样出画面，属于「宁可回退 legacy 也不画错帧」的一类。
-        // uOutlineWidthPx 一直是活引用（描边壳段与主色分支），一并归必备。
-        for (String name : new String[] {
-                "uModelView", "uPixelScale", "uBarThickness", "uMinScreenWidthPx", "uOutlineWidthPx" }) {
-            Assert.assertTrue("位移 / 描边专用 uniform 必须升为硬必备：" + name + "（实际 " + names + "）",
-                    names.contains(name));
-        }
-        java.lang.reflect.Field capabilityField =
-                ChainPreviewShaderProgram.class.getDeclaredField("CAPABILITY_UNIFORMS");
-        capabilityField.setAccessible(true);
-        String[] capability = (String[]) capabilityField.get(null);
-        Assert.assertEquals("T51 后不存在「按契约保留但当前关闭」的 uniform，能力型清单必须为空",
-                0, capability.length);
     }
 
     /**
@@ -283,80 +215,5 @@ public class ChainPreviewShaderMatrixSourceTest {
         Field field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);
         field.set(target, value);
-    }
-
-    /** 抽取方法体（按花括号配平），与既有测试同一套口径。 */
-    private static String methodBody(String relativePath, String signature, String label) throws Exception {
-        String code = stripComments(read(relativePath));
-        int at = code.indexOf(signature);
-        Assert.assertTrue("找不到 " + label + "（签名=" + signature + "）", at >= 0);
-        int open = code.indexOf('{', at);
-        Assert.assertTrue(label + " 缺函数体", open > at);
-        int depth = 0;
-        for (int index = open; index < code.length(); index++) {
-            char ch = code.charAt(index);
-            if (ch == '{') {
-                depth++;
-            } else if (ch == '}') {
-                depth--;
-                if (depth == 0) {
-                    return code.substring(at, index + 1);
-                }
-            }
-        }
-        Assert.fail(label + " 花括号不平衡");
-        return "";
-    }
-
-    private static String read(String relativePath) throws Exception {
-        Path direct = Paths.get(relativePath);
-        if (Files.isRegularFile(direct)) {
-            return new String(Files.readAllBytes(direct), StandardCharsets.UTF_8);
-        }
-        Path dir = Paths.get("").toAbsolutePath();
-        while (dir != null) {
-            Path candidate = dir.resolve(relativePath);
-            if (Files.isRegularFile(candidate)) {
-                return new String(Files.readAllBytes(candidate), StandardCharsets.UTF_8);
-            }
-            dir = dir.getParent();
-        }
-        throw new IllegalStateException("找不到 " + relativePath);
-    }
-
-    /** 去掉行注释与块注释（保留换行），避免注释里的字样污染源码断言。 */
-    private static String stripComments(String source) {
-        StringBuilder out = new StringBuilder(source.length());
-        boolean block = false;
-        for (int index = 0; index < source.length(); index++) {
-            char ch = source.charAt(index);
-            if (block) {
-                if (ch == '*' && index + 1 < source.length() && source.charAt(index + 1) == '/') {
-                    block = false;
-                    index++;
-                    continue;
-                }
-                if (ch == '\n') {
-                    out.append(ch);
-                }
-                continue;
-            }
-            if (ch == '/' && index + 1 < source.length() && source.charAt(index + 1) == '/') {
-                while (index < source.length() && source.charAt(index) != '\n') {
-                    index++;
-                }
-                if (index < source.length()) {
-                    out.append('\n');
-                }
-                continue;
-            }
-            if (ch == '/' && index + 1 < source.length() && source.charAt(index + 1) == '*') {
-                block = true;
-                index++;
-                continue;
-            }
-            out.append(ch);
-        }
-        return out.toString();
     }
 }

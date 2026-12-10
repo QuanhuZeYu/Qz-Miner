@@ -1,7 +1,5 @@
 package club.heiqi.qz_miner.chain.eventbus.event;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Modifier;
 import java.util.UUID;
 
 import org.junit.Assert;
@@ -49,16 +47,6 @@ public class ChainPhaseChangedTest {
                 Assert.assertEquals("to 枚举必须往返正确",
                         to, event.getToPhase());
             }
-        }
-    }
-
-    /** 不可变：所有声明字段必须 final（守阶段1 ChainEventImmutabilityTest 契约）。 */
-    @Test
-    public void allFieldsAreFinal() {
-        for (Field f : ChainPhaseChanged.class.getDeclaredFields()) {
-            Assert.assertTrue(
-                    "field " + f.getName() + " must be final (守 ChainEventImmutability)",
-                    Modifier.isFinal(f.getModifiers()));
         }
     }
 

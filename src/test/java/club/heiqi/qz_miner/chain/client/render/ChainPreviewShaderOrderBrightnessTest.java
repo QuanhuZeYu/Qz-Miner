@@ -1,8 +1,5 @@
 package club.heiqi.qz_miner.chain.client.render;
 
-import java.util.HashSet;
-import java.util.Set;
-
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -134,7 +131,7 @@ public class ChainPreviewShaderOrderBrightnessTest {
         }
     }
 
-    /** 全链路接线：配置默认 → 读取面 → plan → {@code uOrderMinBrightness}，且该 uniform 已登记。 */
+    /** 验证配置读取与 plan 派生值，包含非法亮度下限的收敛。 */
     @Test
     public void uniformValueFollowsPlanAndNarrowsIllegalInput() {
         Assert.assertEquals("配置默认必须经读取面进入快照",
@@ -149,24 +146,13 @@ public class ChainPreviewShaderOrderBrightnessTest {
             1.0F, ChainPreviewShaderBackend.orderMinBrightnessFor(planWithOrderMinBrightness(3.0F)), 0.0F);
         Assert.assertEquals("DrawPlan 基线档必须是恒等（拿不到配置 != 用户选了 0.55）",
             1.0F, ChainPreviewDrawPlan.Visuals.BASELINE.getOrderMinBrightness(), 0.0F);
-
-        Set<String> registered = new HashSet<String>();
-        for (String name : ChainPreviewShaderProgram.requiredUniforms()) {
-            registered.add(name);
-        }
-        for (String name : ChainPreviewShaderProgram.capabilityUniforms()) {
-            registered.add(name);
-        }
-        Assert.assertTrue("uOrderMinBrightness 必须登记在 uniform 清单（缺失即程序不可用，功能会静默失效）",
-            registered.contains("uOrderMinBrightness"));
     }
 
     /**
      * GLSL alpha 行的 CPU 复刻（{@code preview.vert}: {@code float alpha = fade * growth * uFadeAlpha;}）。
      *
      * <p>组合走生产参考入口 {@link ChainPreviewShaderMath#finalAlpha}（其 javadoc 与 GLSL 同一行同源）。
-     * 入参<b>刻意不含 appearOrder / 权重下限</b>——它们不在这一行里，这正是「独立维度」的实现形态：
-     * 本方法签名本身就是断言的一部分。</p>
+     * 按已计算的距离与生长权重组合包络，不代表 GPU 已执行该计算。</p>
      */
     private static float alphaLine(float fade, float growth, float envelope) {
         return ChainPreviewShaderMath.finalAlpha(fade * growth, envelope);

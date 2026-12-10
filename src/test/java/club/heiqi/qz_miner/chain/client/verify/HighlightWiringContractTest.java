@@ -17,8 +17,7 @@ import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.testsupport.JsonResources;
 
 /**
- * T35 波次 7 高亮协同接线契约（B2.5 / task-34）：行为判据走 renderer 的公开判定入口
- * （mixin 的唯一委派点），注册判据走 mixin 清单（AGENTS.md:16 要求 client mixin 落在 client 数组）。
+ * 驱动 renderer 验证高亮抑制条件，并解析资源清单核对客户端 mixin 的注册归属。
  */
 public class HighlightWiringContractTest {
 
@@ -81,12 +80,7 @@ public class HighlightWiringContractTest {
     }
 
     /**
-     * mixin 归属表契约：高亮 mixin 必须注册在 {@code client} 数组，且不得出现在通用 {@code mixins}
-     * 或 {@code server} 数组里（放错表 = 静默不生效 / 服务端崩溃）。
-     *
-     * <p>旧写法自写文本切片从 JSON 里抠数组再 {@code contains}：多一层缩进、换个键序、
-     * 或类名恰好是另一个更长的类名的前缀都会给出错误结论。现在按 JSON 解析后取条目<strong>简单名</strong>集合，
-     * 判的是清单归属而不是字符出现。</p>
+     * 高亮 mixin 归属客户端清单，避免公共或服务端加载路径装载客户端实现。
      */
     @Test
     public void highlightMixinIsRegisteredInClientArray() throws Exception {

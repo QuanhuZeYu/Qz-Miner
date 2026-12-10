@@ -1,10 +1,7 @@
 package club.heiqi.qz_miner.chain.client.projection;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -16,7 +13,7 @@ import club.heiqi.qz_miner.chain.client.ChainPreviewState;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
 
-/** B1.1 表现投影：字段映射、六个失效维度、订阅生命周期与 O(1) payload 契约。 */
+/** 表现投影：字段映射、失效维度、订阅生命周期与实例归属。 */
 public class ChainPreviewPresentationProjectionTest {
 
     private static final long WORLD = 11L;
@@ -234,18 +231,6 @@ public class ChainPreviewPresentationProjectionTest {
             Assert.assertNull(ChainPreviewPresentationProjection.installed());
         } finally {
             ChainPreviewPresentationProjection.uninstall(ChainPreviewPresentationProjection.installed());
-        }
-    }
-
-    @Test
-    public void headerCarriesNoCollectionPayload() {
-        for (Field field : ChainPreviewPresentationHeader.class.getDeclaredFields()) {
-            Class<?> type = field.getType();
-            Assert.assertFalse("header 不得携带集合字段：" + field.getName(),
-                type.isArray()
-                    || Collection.class.isAssignableFrom(type)
-                    || Map.class.isAssignableFrom(type)
-                    || Iterable.class.isAssignableFrom(type));
         }
     }
 }

@@ -40,20 +40,25 @@ public class ToolHarvestEligibilityTest {
                 new ItemStack(new ThrowingOrdinaryItem()), new NullHarvestToolBlock(), 0));
     }
 
-    /** 显式 harvestTool 始终由 Forge 终裁，不调用 Item API fallback。 */
+    /** 有效等级直接裁决；未声明等级的旧式 Item 仍按自身收获接口回退。 */
     @Test
-    public void explicitHarvestToolNeverInvokesLegacyFallback() {
+    public void explicitHarvestToolUsesDeclaredLevelOrLegacyFallback() {
+        Block target = new ExplicitHarvestToolBlock();
         CountingOrdinaryItem item = new CountingOrdinaryItem(true, 4.0F, 0);
-        boolean allowed = false;
-        try {
-            allowed = ToolHarvestEligibility.canHarvest(
-                    new ItemStack(item), new ExplicitHarvestToolBlock(), 0);
-        } catch (ExceptionInInitializerError | NoClassDefFoundError ignored) {
-            // 纯 JVM 未启动 Forge 注册表；这里只验证显式路径不回退 Item API。
-        }
+        Assert.assertTrue(ToolHarvestEligibility.canHarvest(new ItemStack(item), target, 0));
+        Assert.assertEquals(1, item.harvestCalls);
 
-        Assert.assertFalse(allowed);
-        Assert.assertEquals(0, item.harvestCalls);
+        CountingOrdinaryItem denied = new CountingOrdinaryItem(false, 4.0F, 0);
+        Assert.assertFalse(ToolHarvestEligibility.canHarvest(new ItemStack(denied), target, 0));
+        Assert.assertEquals(1, denied.harvestCalls);
+
+        CountingOrdinaryItem belowLevel = new CountingOrdinaryItem(true, 4.0F, 0, 1);
+        Assert.assertFalse(ToolHarvestEligibility.canHarvest(new ItemStack(belowLevel), target, 0));
+        Assert.assertEquals("等级不足不能借旧式接口绕过", 0, belowLevel.harvestCalls);
+
+        CountingOrdinaryItem atLevel = new CountingOrdinaryItem(false, 4.0F, 0, 2);
+        Assert.assertTrue(ToolHarvestEligibility.canHarvest(new ItemStack(atLevel), target, 0));
+        Assert.assertEquals(0, atLevel.harvestCalls);
     }
 
     /** 低效率不再否决；收获结论与剩余耐久仍是硬门。 */
@@ -152,6 +157,11 @@ public class ToolHarvestEligibilityTest {
         public String getHarvestTool(int metadata) {
             return "pickaxe";
         }
+
+        @Override
+        public int getHarvestLevel(int metadata) {
+            return 2;
+        }
     }
 
     /** 合成稳定 Item API 调用异常。 */
@@ -164,18 +174,34 @@ public class ToolHarvestEligibilityTest {
 
     /** 合成可选效率事实的运行时异常。 */
     private static final class RuntimeFailingSpeedItem extends Item {
-        private RuntimeFailingSpeedItem() { setMaxDamage(100); }
-        @Override public boolean canHarvestBlock(Block block, ItemStack stack) { return true; }
-        @Override public float getDigSpeed(ItemStack stack, Block block, int metadata) {
+        private RuntimeFailingSpeedItem() {
+            setMaxDamage(100);
+        }
+
+        @Override
+        public boolean canHarvestBlock(Block block, ItemStack stack) {
+            return true;
+        }
+
+        @Override
+        public float getDigSpeed(ItemStack stack, Block block, int metadata) {
             throw new IllegalStateException("synthetic speed failure");
         }
     }
 
     /** 合成可选效率事实的链接异常。 */
     private static final class LinkageFailingSpeedItem extends Item {
-        private LinkageFailingSpeedItem() { setMaxDamage(100); }
-        @Override public boolean canHarvestBlock(Block block, ItemStack stack) { return true; }
-        @Override public float getDigSpeed(ItemStack stack, Block block, int metadata) {
+        private LinkageFailingSpeedItem() {
+            setMaxDamage(100);
+        }
+
+        @Override
+        public boolean canHarvestBlock(Block block, ItemStack stack) {
+            return true;
+        }
+
+        @Override
+        public float getDigSpeed(ItemStack stack, Block block, int metadata) {
             throw new LinkageError("synthetic speed linkage failure");
         }
     }
@@ -184,12 +210,23 @@ public class ToolHarvestEligibilityTest {
     private static final class CountingOrdinaryItem extends Item {
         private final boolean harvestable;
         private final float speed;
+        private final int harvestLevel;
         private int harvestCalls;
 
         private CountingOrdinaryItem(boolean harvestable, float speed, int maxDamage) {
+            this(harvestable, speed, maxDamage, -1);
+        }
+
+        private CountingOrdinaryItem(boolean harvestable, float speed, int maxDamage, int harvestLevel) {
             this.harvestable = harvestable;
             this.speed = speed;
+            this.harvestLevel = harvestLevel;
             setMaxDamage(maxDamage);
+        }
+
+        @Override
+        public int getHarvestLevel(ItemStack stack, String toolClass) {
+            return harvestLevel;
         }
 
         @Override

@@ -16,16 +16,12 @@ public class MyModMetadataTest {
         Assert.assertTrue(declaration.startsWith(prefix));
         String range = declaration.substring(prefix.length()).replace(";", "");
         VersionRange versions = VersionRange.createFromVersionSpec(range);
-        Assert.assertTrue(versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "5.0.0-beta4")));
-        Assert.assertFalse(versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "5.0.0-beta3-miner-ui-r10")));
-        Assert.assertFalse("必须拒绝存在跨浮层合批遮挡问题的 r9 组合",
-                versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "5.0.0-beta3-miner-ui-r9")));
-        Assert.assertFalse("必须拒绝没有原生像素 HUD API 的 r7 组合",
-                versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "5.0.0-beta3-miner-ui-r7")));
-        Assert.assertFalse("必须拒绝仍有选择器与 HUD 编辑已知崩溃的 r6 组合",
-                versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "5.0.0-beta3-miner-ui-r6")));
-        Assert.assertFalse(versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "5.0.0-beta3-miner-ui-r5")));
-        Assert.assertFalse(versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "5.0.0-beta3")));
+        String resolvedVersion = System.getProperty("qz.uilib.version");
+        Assert.assertNotNull("Gradle 必须传入实际解析的 UILib 版本", resolvedVersion);
+        Assert.assertTrue("运行声明必须接受构建使用的 UILib 组合",
+                versions.containsVersion(new DefaultArtifactVersion("qz_uilib", resolvedVersion)));
+        Assert.assertFalse("缺少当前设置 API 的旧 5.0 宿主必须被拒绝",
+                versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "5.0.0-beta5")));
         Assert.assertFalse(versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "4.11.0")));
         Assert.assertFalse(versions.containsVersion(new DefaultArtifactVersion("qz_uilib", "6.0.0")));
         Assert.assertEquals("配置工厂只用字符串声明，FML 在客户端按需加载",

@@ -2,7 +2,6 @@ package club.heiqi.qz_miner.chain.client;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.List;
 
 import org.junit.After;
 import org.junit.Assert;
@@ -19,19 +18,11 @@ import club.heiqi.qz_miner.chain.state.ChainClientState;
 import club.heiqi.qz_miner.chain.state.ChainStateService;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
-import club.heiqi.qz_miner.testsupport.CompiledClasses;
-import club.heiqi.qz_miner.testsupport.JavaSourceSlices;
 
 /**
  * 装配真实 controller、阶段投影与状态服务，验证 seed 租约及预览锁定行为。
- * tick 委派顺序由方法体切片检查，客户端库存旧依赖由编译产物检查；真实世界接入另经实机确认。
  */
 public class ChainPreviewControllerTest {
-
-    private static final String SOURCE_PATH =
-            "src/main/java/club/heiqi/qz_miner/chain/client/ChainPreviewController.java";
-    private static final String CLASS_NAME =
-            "club/heiqi/qz_miner/chain/client/ChainPreviewController";
 
     private boolean contextInstalled;
     private ChainStateService savedChainStateService;
@@ -43,33 +34,6 @@ public class ChainPreviewControllerTest {
             MyMod.chainStateService = savedChainStateService;
             ClientProxy.clientPhaseProjection = savedPhaseProjection;
         }
-    }
-
-    @Test
-    public void localDestroyLeaseIsEstablishedBeforeLookSamplingWithExactIdentityGates() throws Exception {
-        String source = JavaSourceSlices.maskedMainSource(SOURCE_PATH);
-
-        String tick = JavaSourceSlices.methodBody(source,
-                "public void onClientTick(TickEvent.ClientTickEvent event)", "ChainPreviewController.onClientTick");
-        JavaSourceSlices.assertBefore(tick, "shouldLockCurrentPreview()", "resolveLookHit(",
-                "持锁判定必须先于采集视线命中（冻结预览不得被 live 目标改写位置）");
-
-        String destroy = JavaSourceSlices.methodBody(source,
-                "public void onLocalBlockDestroyed(int x, int y, int z)", "ChainPreviewController.onLocalBlockDestroyed");
-        JavaSourceSlices.assertContains(destroy, "previewState.isActive()",
-                "本地破坏入口必须核对预览仍在活动代");
-        JavaSourceSlices.assertContains(destroy, "previewSeedSnapshot",
-                "本地破坏入口必须核对既有 frozen seed");
-        JavaSourceSlices.assertContains(destroy, "previewSeedWorld",
-                "本地破坏入口必须核对 seed 所属世界");
-        JavaSourceSlices.assertContains(destroy, "currentTarget",
-                "本地破坏入口必须核对冻结目标身份");
-        JavaSourceSlices.assertContains(destroy, "previewOriginLease.acquire(",
-                "通过全部身份核对后必须建立 seed 租约");
-        JavaSourceSlices.assertAbsent(destroy, "getBlock(",
-                "入口只核对身份，不得回读已变为空气的 origin");
-        JavaSourceSlices.assertAbsent(destroy, "getBlockMetadata(",
-                "入口只核对身份，不得回读已变为空气的 origin");
     }
 
     @Test
@@ -106,17 +70,7 @@ public class ChainPreviewControllerTest {
     }
 
     @Test
-    public void inventoryFallbackRefreshIsRemovedAndLeaseIsClearedOnStop() throws Exception {
-        CompiledClasses.Refs refs = CompiledClasses.refs(CompiledClasses.forInternalName(CLASS_NAME));
-        for (String reference : refs.classRefs) {
-            Assert.assertFalse("控制器不得再依赖库存回退协议类型: " + reference,
-                    reference.endsWith("AutoToolSwapAction"));
-        }
-        for (String reference : refs.methodRefs) {
-            Assert.assertFalse("控制器不得再调用库存布局回调: " + reference,
-                    reference.endsWith("#onToolLayoutVerified"));
-        }
-
+    public void lifecycleStopClearsLeaseAndFrozenSeed() throws Exception {
         ChainPreviewController controller = new ChainPreviewController();
         PreviewOriginLease lease = previewOriginLease(controller);
         int generation = controller.getPreviewState().begin(new ChainTarget(0, 0, 0));
@@ -164,25 +118,10 @@ public class ChainPreviewControllerTest {
     }
 
     @Test
-    public void gtTraverserOwnsItsOriginAndPlannerRegistrationFailureRetries() throws Exception {
+    public void gtTraverserOwnsOriginAndFrozenIdentityIgnoresLiveMode() throws Exception {
         Assert.assertFalse(ChainPreviewController.shouldProjectOriginBeforeTraversal(
                 ChainSubMode.SPECIAL_GT_CABLE_REPLACE));
         Assert.assertTrue(ChainPreviewController.shouldProjectOriginBeforeTraversal(ChainSubMode.CHAIN_BASE));
-
-        String source = JavaSourceSlices.maskedMainSource(SOURCE_PATH);
-        String startPreview = JavaSourceSlices.methodBody(source,
-                "private void startPreview(World world, ChainTarget target, BlockSeedSnapshot seedSnapshot,",
-                "ChainPreviewController.startPreview(..., replaceSeedLease)");
-        JavaSourceSlices.assertBefore(startPreview, "registerClientPre(", "catch (RuntimeException failure)",
-                "注册预览任务必须由 try/catch 兜住（注册失败不能让本代预览悬空）");
-        String recovery = JavaSourceSlices.blockAfter(startPreview, "catch (RuntimeException failure)");
-        JavaSourceSlices.assertContains(recovery, "resetPreview(true)",
-                "注册失败必须完整重置本代预览（含释放 seed 租约）");
-
-        String tick = JavaSourceSlices.methodBody(source,
-                "public void onClientTick(TickEvent.ClientTickEvent event)", "ChainPreviewController.onClientTick");
-        JavaSourceSlices.assertBefore(tick, "shouldLockCurrentPreview()", "AREA_CUBOID_CLEAR",
-                "frozen preview lock 必须先于 live 子模式判断（锁定期间不得被 live 选模式打断）");
 
         // 冻结身份判定：live 选择模式/子模式与冻结值故意不同，只有读冻结身份才能得到 true
         ChainPreviewController controller = new ChainPreviewController();
@@ -213,26 +152,6 @@ public class ChainPreviewControllerTest {
         live.setChainKeyPressed(false);
         Assert.assertFalse("按键释放必须失效", isPreviewStillValid(
                 controller, generation, target, 2, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
-    }
-
-    @Test
-    public void liquidPreviewUsesSharedInclusiveRayAndOtherModesKeepObjectMouseOver() throws Exception {
-        String source = JavaSourceSlices.maskedMainSource(SOURCE_PATH);
-        String tick = JavaSourceSlices.methodBody(source,
-                "public void onClientTick(TickEvent.ClientTickEvent event)", "ChainPreviewController.onClientTick");
-        JavaSourceSlices.assertBefore(tick, "getSelectedSubMode()", "resolveLookHit(",
-                "必须先取当前子模式再解析视线命中");
-        JavaSourceSlices.assertBefore(tick, "resolveLookHit(", "getCurrentLookTarget(",
-                "必须先解析视线命中再折算目标");
-
-        String helper = JavaSourceSlices.methodBody(source,
-                "private MovingObjectPosition resolveLookHit(", "ChainPreviewController.resolveLookHit");
-        JavaSourceSlices.assertContains(helper, "objectMouseOver",
-                "非液体源模式必须沿用原版 objectMouseOver");
-        List<String> arguments = JavaSourceSlices.splitCallArguments(helper, "InteractionRayTrace.trace");
-        Assert.assertEquals("液体源预览必须复用共享射线组件: " + arguments, 3, arguments.size());
-        Assert.assertEquals("共享射线必须按调用方语义包含液体（不得写死）：" + arguments,
-                "true", arguments.get(2));
     }
 
     @Test

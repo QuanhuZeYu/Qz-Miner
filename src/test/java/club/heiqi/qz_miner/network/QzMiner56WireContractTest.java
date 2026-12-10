@@ -1,10 +1,15 @@
 package club.heiqi.qz_miner.network;
 
+import java.util.Collections;
+
 import org.junit.Assert;
 import org.junit.Test;
 
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
+import club.heiqi.qz_miner.toolswap.MiningToolMode;
+import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
+import club.heiqi.qz_miner.toolswap.ToolSelector;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapAction;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapProtocol;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapResultCode;
@@ -13,11 +18,11 @@ import cpw.mods.fml.common.network.simpleimpl.IMessage;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 
-/** 5.3 继续冻结既有 framing、code 与 ordinal，不借调度重构改变 wire。 */
-public class QzMiner53WireContractTest {
+/** 5.6 的 framing、code 与 ordinal；字节样本独立于被测编码器。 */
+public class QzMiner56WireContractTest {
 
     @Test
-    public void strict53FramesAndCodesRemainExplicit() {
+    public void currentFramesAndPublishedCodesRemainExplicit() {
         Assert.assertEquals(4, AutoToolSwapProtocol.PROTOCOL_VERSION);
         Assert.assertEquals(12, PacketAutoToolSwapRoundStart.FIXED_PAYLOAD_BYTES);
         Assert.assertEquals(96, PacketAutoToolSwapIntent.FIXED_PAYLOAD_BYTES);
@@ -27,12 +32,14 @@ public class QzMiner53WireContractTest {
         Assert.assertEquals(20, PacketCuboidSelectionRequest.PAYLOAD_BYTES);
         Assert.assertEquals(56, PacketCuboidSelectionSync.PAYLOAD_BYTES);
         Assert.assertEquals(0, PacketChainConfigRequest.LEGACY_PROTOCOL_VERSION);
-        Assert.assertEquals(2, PacketChainConfigRequest.PROTOCOL_VERSION);
+        Assert.assertEquals(3, PacketChainConfigRequest.PROTOCOL_VERSION);
         Assert.assertEquals(8, PacketChainConfigRequest.LEGACY_PAYLOAD_BYTES);
+        Assert.assertEquals(2, PacketChainConfigRequest.DIRECTION_PROTOCOL_VERSION);
         Assert.assertEquals(16, PacketChainConfigRequest.EXTENDED_PAYLOAD_BYTES);
         Assert.assertEquals(0, PacketChainConfigSync.LEGACY_PROTOCOL_VERSION);
-        Assert.assertEquals(2, PacketChainConfigSync.PROTOCOL_VERSION);
+        Assert.assertEquals(3, PacketChainConfigSync.PROTOCOL_VERSION);
         Assert.assertEquals(12, PacketChainConfigSync.LEGACY_PAYLOAD_BYTES);
+        Assert.assertEquals(2, PacketChainConfigSync.DIRECTION_PROTOCOL_VERSION);
         Assert.assertEquals(20, PacketChainConfigSync.EXTENDED_PAYLOAD_BYTES);
         Assert.assertEquals(2, ObjectGroupWireConfig.PROTOCOL_VERSION);
         Assert.assertEquals(14, ChainSubMode.AREA_CUBOID_CLEAR.ordinal());
@@ -109,8 +116,10 @@ public class QzMiner53WireContractTest {
     }
 
     @Test
-    public void chainConfigRequestMatchesLiteralLegacyAndV2Fixtures() {
-        byte[] extended = hex("0000000c000001590000000200000001");
+    public void chainConfigRequestSendsLiteralV3AndReadsLegacyAndV2Fixtures() {
+        // radius、max、v3、direction、revision、held_only、空池数量。
+        byte[] extended = hex("0000000c000001590000000300000001"
+                + "00000000000000000000000000000000");
         assertWire(extended,
                 new PacketChainConfigRequest(12, 345, TunnelDirectionSource.HIT_FACE));
         PacketChainConfigRequest decodedExtended = new PacketChainConfigRequest();
@@ -120,8 +129,38 @@ public class QzMiner53WireContractTest {
         Assert.assertEquals(0, extendedInput.readableBytes());
         Assert.assertEquals(12, decodedExtended.requestedChainRadius);
         Assert.assertEquals(345, decodedExtended.requestedChainMaxBlocks);
-        Assert.assertEquals(2, decodedExtended.protocolVersion);
+        Assert.assertEquals(3, decodedExtended.protocolVersion);
         Assert.assertEquals(1, decodedExtended.tunnelDirectionCode);
+        Assert.assertEquals(0L, decodedExtended.miningToolPolicy.revision());
+        Assert.assertEquals(MiningToolMode.HELD_ONLY,
+                decodedExtended.miningToolPolicy.toPolicy().mode());
+        Assert.assertTrue(decodedExtended.miningToolPolicy.toPolicy().selectors().isEmpty());
+
+        MiningToolPolicy requestedPolicy = MiningToolPolicy.of(MiningToolMode.TOOL_POOL,
+                Collections.singletonList(ToolSelector.itemWildcard("mod:pickaxe")));
+        byte[] poolFixture = hex("0000000c000001590000000300000001"
+                + "01020304050607080000000100000001000d6d6f643a7069636b617865402a");
+        assertWire(poolFixture, new PacketChainConfigRequest(12, 345, TunnelDirectionSource.HIT_FACE,
+                requestedPolicy, 0x0102030405060708L));
+        PacketChainConfigRequest decodedPool = new PacketChainConfigRequest();
+        ByteBuf poolInput = Unpooled.wrappedBuffer(poolFixture);
+        decodedPool.fromBytes(poolInput);
+        Assert.assertTrue(decodedPool.rawValid);
+        Assert.assertEquals(0, poolInput.readableBytes());
+        Assert.assertEquals(0x0102030405060708L, decodedPool.miningToolPolicy.revision());
+        Assert.assertEquals(requestedPolicy, decodedPool.miningToolPolicy.toPolicy());
+
+        PacketChainConfigRequest decodedV2 = new PacketChainConfigRequest();
+        ByteBuf v2Input = Unpooled.wrappedBuffer(hex("0000000c000001590000000200000001"));
+        decodedV2.fromBytes(v2Input);
+        Assert.assertTrue(decodedV2.rawValid);
+        Assert.assertEquals(0, v2Input.readableBytes());
+        Assert.assertEquals(12, decodedV2.requestedChainRadius);
+        Assert.assertEquals(345, decodedV2.requestedChainMaxBlocks);
+        Assert.assertEquals(2, decodedV2.protocolVersion);
+        Assert.assertEquals(1, decodedV2.tunnelDirectionCode);
+        Assert.assertEquals(MiningToolMode.HELD_ONLY,
+                decodedV2.miningToolPolicy.toPolicy().mode());
 
         byte[] legacy = hex("0000000700000063");
         PacketChainConfigRequest decodedLegacy = new PacketChainConfigRequest();
@@ -136,8 +175,9 @@ public class QzMiner53WireContractTest {
     }
 
     @Test
-    public void chainConfigSyncMatchesLiteralLegacyAndV2Fixtures() {
-        byte[] extended = hex("0000000c00000159000000430000000200000001");
+    public void chainConfigSyncSendsLiteralV3AndReadsLegacyAndV2Fixtures() {
+        byte[] extended = hex("0000000c00000159000000430000000300000001"
+                + "00000000000000000000000000000000");
         assertWire(extended,
                 new PacketChainConfigSync(12, 345, 67, TunnelDirectionSource.HIT_FACE));
         PacketChainConfigSync decodedExtended = new PacketChainConfigSync();
@@ -148,8 +188,39 @@ public class QzMiner53WireContractTest {
         Assert.assertEquals(12, decodedExtended.chainRadius);
         Assert.assertEquals(345, decodedExtended.chainMaxBlocks);
         Assert.assertEquals(67, decodedExtended.matchedTargetCount);
-        Assert.assertEquals(2, decodedExtended.protocolVersion);
+        Assert.assertEquals(3, decodedExtended.protocolVersion);
         Assert.assertEquals(1, decodedExtended.tunnelDirectionCode);
+        Assert.assertEquals(0L, decodedExtended.miningToolPolicy.revision());
+        Assert.assertEquals(MiningToolMode.HELD_ONLY,
+                decodedExtended.miningToolPolicy.toPolicy().mode());
+        Assert.assertTrue(decodedExtended.miningToolPolicy.toPolicy().selectors().isEmpty());
+
+        MiningToolPolicy acceptedPolicy = MiningToolPolicy.of(MiningToolMode.TOOL_POOL,
+                Collections.singletonList(ToolSelector.itemWildcard("mod:pickaxe")));
+        byte[] poolFixture = hex("0000000c00000159000000430000000300000001"
+                + "01020304050607080000000100000001000d6d6f643a7069636b617865402a");
+        assertWire(poolFixture, new PacketChainConfigSync(12, 345, 67, TunnelDirectionSource.HIT_FACE,
+                acceptedPolicy, 0x0102030405060708L));
+        PacketChainConfigSync decodedPool = new PacketChainConfigSync();
+        ByteBuf poolInput = Unpooled.wrappedBuffer(poolFixture);
+        decodedPool.fromBytes(poolInput);
+        Assert.assertTrue(decodedPool.rawValid);
+        Assert.assertEquals(0, poolInput.readableBytes());
+        Assert.assertEquals(0x0102030405060708L, decodedPool.miningToolPolicy.revision());
+        Assert.assertEquals(acceptedPolicy, decodedPool.miningToolPolicy.toPolicy());
+
+        PacketChainConfigSync decodedV2 = new PacketChainConfigSync();
+        ByteBuf v2Input = Unpooled.wrappedBuffer(hex("0000000c00000159000000430000000200000001"));
+        decodedV2.fromBytes(v2Input);
+        Assert.assertTrue(decodedV2.rawValid);
+        Assert.assertEquals(0, v2Input.readableBytes());
+        Assert.assertEquals(12, decodedV2.chainRadius);
+        Assert.assertEquals(345, decodedV2.chainMaxBlocks);
+        Assert.assertEquals(67, decodedV2.matchedTargetCount);
+        Assert.assertEquals(2, decodedV2.protocolVersion);
+        Assert.assertEquals(1, decodedV2.tunnelDirectionCode);
+        Assert.assertEquals(MiningToolMode.HELD_ONLY,
+                decodedV2.miningToolPolicy.toPolicy().mode());
 
         byte[] legacy = hex("000000070000006300000003");
         PacketChainConfigSync decodedLegacy = new PacketChainConfigSync();
@@ -376,7 +447,7 @@ public class QzMiner53WireContractTest {
     }
 
     private static byte[] hex(String text) {
-        Assert.assertEquals("hex fixture must contain complete bytes", 0, text.length() % 2);
+        Assert.assertEquals("hex 样本必须包含完整字节", 0, text.length() % 2);
         byte[] result = new byte[text.length() / 2];
         for (int i = 0; i < result.length; i++) {
             result[i] = (byte) Integer.parseInt(text.substring(i * 2, i * 2 + 2), 16);

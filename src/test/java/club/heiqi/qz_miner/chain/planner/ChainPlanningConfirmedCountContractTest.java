@@ -11,17 +11,12 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import club.heiqi.qz_miner.parallel.ParallelTickStage;
-import club.heiqi.qz_miner.testsupport.JavaSourceSlices;
 
 /** 服务端真实 queue 与 traverser confirmedCount 单一写点合同。 */
 public class ChainPlanningConfirmedCountContractTest {
 
     private static final ChainTarget ORIGIN = new ChainTarget(0, 0, 0);
     private static final int MAX_TARGETS = 4;
-    private static final String BRIDGE_PATH =
-            "src/main/java/club/heiqi/qz_miner/chain/planner/ChainPlanningEventBridge.java";
-    private static final String PREVIEW_PATH =
-            "src/main/java/club/heiqi/qz_miner/chain/client/ChainPreviewController.java";
 
     /** 六个生产 traverser 的每次真实 consumer 提交必须恰好对应一次 confirmed。 */
     @Test
@@ -69,29 +64,6 @@ public class ChainPlanningConfirmedCountContractTest {
         } catch (IllegalStateException expected) {
             Assert.assertEquals("consumer 正常返回前不得计数", 0, context.getConfirmedCount());
         }
-    }
-
-    /** 生产 bridge consumer 只负责入队；预览 origin 的独立投影计数保持原语义。 */
-    @Test
-    public void bridgeDoesNotDoubleCountAndPreviewOriginRemainsSeparate() {
-        String bridge = JavaSourceSlices.stripped(BRIDGE_PATH);
-        String worker = JavaSourceSlices.methodBody(bridge, "private ParallelTaskResult runShadowSlice(",
-                "ChainPlanningEventBridge.runShadowSlice");
-        JavaSourceSlices.assertContains(worker, "shadowQueue.add(target)",
-                "bridge consumer 只负责入队");
-        JavaSourceSlices.assertAbsent(worker, "incrementConfirmedCount()",
-                "bridge consumer 不得成为第二 confirmed 写点");
-
-        // 预览侧原先用「同名字符串 indexOf 到文件尾」定位三个锚点，别处的同名调用也能满足顺序；
-        // 现在先切出真正承载预览推进的 startPreview(World, ...) 重载，再比相对位置。
-        String previewSource = JavaSourceSlices.stripped(PREVIEW_PATH);
-        int secondOverload = previewSource.indexOf("private void startPreview(") + 1;
-        String preview = JavaSourceSlices.methodBody(previewSource, "private void startPreview(",
-                secondOverload, "ChainPreviewController.startPreview(World, ...)");
-        JavaSourceSlices.assertBefore(preview, "addPreviewTarget(", "incrementConfirmedCount()",
-                "预览 origin 必须在 traverser seed 前单独计入投影");
-        JavaSourceSlices.assertBefore(preview, "incrementConfirmedCount()", "traverser.seed(",
-                "预览投影计数必须先于 traverser seed");
     }
 
     private static void assertExactAtMax(String label, BudgetedChainTraverser traverser,

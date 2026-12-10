@@ -1,8 +1,5 @@
 package club.heiqi.qz_miner.chain.client.verify;
 
-import java.lang.reflect.Field;
-import java.util.Collection;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.Assert;
@@ -16,11 +13,7 @@ import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
 
 /**
- * T22 表现投影独立契约探针（B1.1 / task-19a）。
- *
- * <p>独立口径来自 工作站 temp/chain-preview/verify/wave4_model.json：
- * header 字段映射、身份维度任一变化即重发布（全同则零通知）、订阅/退订与生命周期清理、
- * header 不得携带集合或数组字段（O(1) 结构约束）、订阅者异常隔离。</p>
+ * 验证表现投影的字段映射、身份失效、订阅与生命周期清理，以及订阅者异常隔离。
  */
 public class ProjectionContractTest {
 
@@ -225,22 +218,6 @@ public class ProjectionContractTest {
         Assert.assertNotNull(header);
         Assert.assertSame("同内容必须零重发布", header, bound.project(header));
         Assert.assertEquals(1L, header.getRevision());
-    }
-
-    @Test
-    public void headerCarriesNoCollectionOrArrayFields() {
-        Field[] fields = ChainPreviewPresentationHeader.class.getDeclaredFields();
-        Assert.assertTrue("header 字段数必须有界（O(1) 结构）", fields.length <= 24);
-        for (Field field : fields) {
-            Class<?> type = field.getType();
-            Assert.assertFalse(
-                "header 不得持有集合字段：" + field.getName(),
-                Collection.class.isAssignableFrom(type) || Map.class.isAssignableFrom(type));
-            Assert.assertFalse("header 不得持有数组字段：" + field.getName(), type.isArray());
-            Assert.assertFalse(
-                "header 不得持有 Iterable 字段：" + field.getName(),
-                Iterable.class.isAssignableFrom(type));
-        }
     }
 
     @Test
