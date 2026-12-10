@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # 基线由 dependencies.gradle 单值声明；验证与发布共用同一 action，CI 版本随 major 定档。
+  # 基线由 dependencies.gradle 声明；验证与发布共用 tag 派生版本。
   build:
     name: build
     runs-on: ubuntu-24.04
@@ -22,10 +22,8 @@ jobs:
       - name: Checkout mod repo
         uses: actions/checkout@v5
         with:
-          fetch-depth: 32
+          fetch-depth: 0
           submodules: recursive
 
       - name: Verify
         uses: ./.github/actions/verify
-        with:
-          version: 5.5.1-ci+${{ github.sha }}

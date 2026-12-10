@@ -24,7 +24,6 @@ jobs:
     timeout-minutes: 90
     env:
       TAG: ${{ inputs.tag }}
-      RELEASE_VERSION: ${{ inputs.tag }}
       SNAPSHOT: ${{ endsWith(inputs.tag, '-snapshot') }}
       PRERELEASE: ${{ endsWith(inputs.tag, '-pre') }}
       MAVEN_PUBLISHING_URL: ${{ vars.MAVEN_PUBLISHING_URL || 'https://nexus.gtnewhorizons.com/repository/releases/' }}
@@ -63,8 +62,6 @@ jobs:
         uses: ./.github/actions/verify
         env:
           GRADLE_OPTS: -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000
-        with:
-          version: ${{ inputs.tag }}
 
       - name: 检出本次工作流的静态发布说明
         uses: actions/checkout@v5

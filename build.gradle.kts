@@ -3,7 +3,10 @@ plugins {
     id("com.gtnewhorizons.gtnhconvention")
 }
 
-val buildVersion = providers.environmentVariable("VERSION").orElse("5.6.0-dev").get()
+// tag 提交直接使用 tag 名，后续提交由 Git 自动追加距离与哈希。
+val buildVersion = providers.exec {
+    commandLine("git", "describe", "--tags", "--match", "[0-9]*.[0-9]*.[0-9]*")
+}.standardOutput.asText.map { it.trim() }.get()
 version = buildVersion
 extra["modVersion"] = buildVersion
 

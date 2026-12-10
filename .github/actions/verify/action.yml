@@ -1,23 +1,17 @@
-# 分支与发布共用真实 test/check/build；依赖从公开仓解析，调用方只负责 checkout 与版本。
+# 分支与发布共用真实 test/check/build；调用方检出完整 Git 历史，版本统一从 tag 派生。
 name: Verify
-description: 按指定版本构建并验证（setupCIWorkspace / test / check / build / 版本注入校验）
-
-inputs:
-  version:
-    description: 注入构建的 VERSION（分支 CI 用 x.y.z-ci+<sha>，发布用 tag 名）
-    required: true
+description: 按 Git tag 派生版本构建并验证（setupCIWorkspace / test / check / build / 产物版本校验）
 
 runs:
   using: composite
   steps:
-    - name: Export VERSION
+    - name: 读取 Git tag 派生版本
       shell: bash
-      env:
-        VERIFY_VERSION: ${{ inputs.version }}
       run: |
         set -euo pipefail
-        echo "VERSION=${VERIFY_VERSION}" >> "${GITHUB_ENV}"
-        echo "注入版本：${VERIFY_VERSION}"
+        GIT_VERSION="$(git describe --tags --match '[0-9]*.[0-9]*.[0-9]*')"
+        echo "GIT_VERSION=${GIT_VERSION}" >> "${GITHUB_ENV}"
+        echo "Git 版本：${GIT_VERSION}"
 
     - name: Determine JDK versions
       id: list-jdk-versions
@@ -79,7 +73,7 @@ runs:
         import zipfile
         from pathlib import Path
 
-        expected = os.environ["VERSION"]
+        expected = os.environ["GIT_VERSION"]
         declaration = re.compile(
             r'^\s*public\s+static\s+final\s+String\s+VERSION\s*=\s*"([^"]+)"\s*;\s*$',
             re.MULTILINE,
