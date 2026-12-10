@@ -29,17 +29,13 @@ jobs:
       MAVEN_PUBLISHING_URL: ${{ vars.MAVEN_PUBLISHING_URL || 'https://nexus.gtnewhorizons.com/repository/releases/' }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: 校验确认短语与 tag 格式
+      - name: 校验确认短语
         shell: bash
         env:
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           set -euo pipefail
           test "${CONFIRMATION}" = "PUBLISH ${TAG}"
-          if [[ ! "${TAG}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
-            echo "invalid tag format: ${TAG}" >&2
-            exit 1
-          fi
 
       - name: Checkout 指定 tag 的不可变代码
         uses: actions/checkout@v5
@@ -48,18 +44,15 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      - name: 校验 tag 对象与释放说明
+      - name: 校验发布说明
         shell: bash
-        run: |
-          set -euo pipefail
-          TAG_OBJECT="$(git rev-parse "refs/tags/${TAG}")"
-          TAG_COMMIT="$(git rev-parse "refs/tags/${TAG}^{}")"
-          test "$(git cat-file -t "${TAG_OBJECT}")" = "tag"
-          test "$(git rev-parse HEAD)" = "${TAG_COMMIT}"
-          test -s ".changelogs/${TAG}.md"
+        run: test -s ".changelogs/${TAG}.md"
 
       - name: Verify
         uses: ./.github/actions/verify
+        with:
+          release-tag: ${{ inputs.tag }}
+          uilib-repository: ${{ vars.UILIB_REPOSITORY }}
         env:
           GRADLE_OPTS: -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000
 
@@ -67,7 +60,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ github.workflow_sha }}
-          path: .release-notes
+          path: build/release-notes
           sparse-checkout: .changelogs
           persist-credentials: false
 
@@ -76,9 +69,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -s ".release-notes/.changelogs/${TAG}.md"
+          test -s "build/release-notes/.changelogs/${TAG}.md"
           compgen -G 'build/libs/*.jar' > /dev/null
-          cp ".release-notes/.changelogs/${TAG}.md" release-notes.md
+          cp "build/release-notes/.changelogs/${TAG}.md" "${RUNNER_TEMP}/qz-miner-release-notes.md"
 
       - name: 创建或更新 Release
         shell: bash
@@ -93,18 +86,19 @@ jobs:
           else
             gh release create "${TAG}" --title "${TAG}" ${PRERELEASE_FLAG} ./build/libs/*.jar
           fi
-          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes-file release-notes.md
+          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes-file "${RUNNER_TEMP}/qz-miner-release-notes.md"
 
       - name: 校验 Release 资产齐全
         shell: bash
         run: |
           set -euo pipefail
-          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets,isDraft > release-state.json
+          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets,isDraft > "${RUNNER_TEMP}/qz-miner-release-state.json"
           python3 <<'PY'
           import json
+          import os
           from pathlib import Path
 
-          state = json.loads(Path("release-state.json").read_text(encoding="utf-8"))
+          state = json.loads((Path(os.environ["RUNNER_TEMP"]) / "qz-miner-release-state.json").read_text(encoding="utf-8"))
           assets = [a for a in state["assets"] if a.get("state") == "uploaded"]
           if not assets:
               raise SystemExit("release has no uploaded assets")

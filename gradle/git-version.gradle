@@ -1,0 +1,145 @@
+import groovy.json.JsonOutput
+import java.security.MessageDigest
+import org.gradle.util.GradleVersion
+import org.gradle.api.publish.maven.MavenPublication
+import org.gradle.api.publish.maven.tasks.PublishToMavenRepository
+
+// 各仓自包含同一版本合同；自身版本只取 Git，依赖坐标由消费方单独声明。
+def repository = (project.findProperty('gitVersionRoot') ?: rootDir) as File
+repository = repository.canonicalFile
+def gitOutput = { List<String> arguments ->
+    if (GradleVersion.current() >= GradleVersion.version('7.5')) {
+        def output = providers.exec {
+            workingDir repository
+            commandLine(['git'] + arguments)
+            ignoreExitValue = true
+        }
+        return [code: output.result.get().exitValue, text: output.standardOutput.asText.get(), error: output.standardError.asText.get()]
+    }
+    def stdout = new ByteArrayOutputStream()
+    def stderr = new ByteArrayOutputStream()
+    def result = project.exec {
+        workingDir repository
+        commandLine(['git'] + arguments)
+        standardOutput = stdout
+        errorOutput = stderr
+        ignoreExitValue = true
+    }
+    return [code: result.exitValue, text: stdout.toString('UTF-8'), error: stderr.toString('UTF-8')]
+}
+def rootProbe = gitOutput(['rev-parse', '--show-toplevel'])
+if (rootProbe.code != 0 || new File(rootProbe.text.trim()).canonicalFile != repository) {
+    throw new GradleException('无法确定本仓 Git 版本，请使用完整 Git 检出并初始化子模块：' + repository)
+}
+def revisionProbe = gitOutput(['rev-parse', '--verify', 'HEAD^{commit}'])
+if (revisionProbe.code != 0) {
+    throw new GradleException('本仓尚无 Git 提交，先提交源码再构建：' + repository)
+}
+def revision = revisionProbe.text.trim()
+def statusProbe = gitOutput(['status', '--porcelain=v1', '-z', '--untracked-files=normal'])
+if (statusProbe.code != 0) {
+    throw new GradleException('无法读取 Git 工作区状态：' + statusProbe.error.trim())
+}
+def dirty = !statusProbe.text.isEmpty()
+def dirtySuffix = ''
+if (dirty) {
+    // 开发坐标包含内容指纹，连续修改可本地发布而不会覆盖旧的 Maven 字节。
+    def digest = MessageDigest.getInstance('SHA-256')
+    def field = { byte[] value ->
+        digest.update(java.nio.ByteBuffer.allocate(8).putLong(value.length).array())
+        digest.update(value)
+    }
+    field(statusProbe.text.getBytes('UTF-8'))
+    def diff = gitOutput(['diff', '--binary', '--no-ext-diff', '--no-textconv', '--no-color', 'HEAD', '--'])
+    def untracked = gitOutput(['ls-files', '--others', '--exclude-standard', '-z'])
+    if (diff.code != 0 || untracked.code != 0) {
+        throw new GradleException('无法读取开发版本对应的源码差异')
+    }
+    field(diff.text.getBytes('UTF-8'))
+    untracked.text.split('\u0000').findAll { !it.isEmpty() }.sort().each { name ->
+        field(name.getBytes('UTF-8'))
+        def source = new File(repository, name)
+        def content = MessageDigest.getInstance('SHA-256')
+        if (java.nio.file.Files.isSymbolicLink(source.toPath())) {
+            field('symlink'.getBytes('UTF-8'))
+            content.update(java.nio.file.Files.readSymbolicLink(source.toPath()).toString().getBytes('UTF-8'))
+        } else if (source.isFile()) {
+            field('file'.getBytes('UTF-8'))
+            source.withInputStream { stream ->
+                byte[] buffer = new byte[8192]
+                int length
+                while ((length = stream.read(buffer)) != -1) {
+                    content.update(buffer, 0, length)
+                }
+            }
+        } else {
+            throw new GradleException("生成开发版本时源码已变化，请重新运行：" + name)
+        }
+        field(content.digest())
+    }
+    dirtySuffix = '-dirty.' + digest.digest().encodeHex().toString().substring(0, 12)
+}
+def description = gitOutput(['describe', '--tags', '--long', '--abbrev=12', '--match', '[0-9]*.[0-9]*.[0-9]*'])
+def tag = null
+def distance = null
+def resolvedVersion
+if (description.code == 0) {
+    def match = description.text.trim() =~ /^(.+)-([0-9]+)-g([0-9a-f]+)$/
+    if (!match.matches() || !(match[0][1] ==~ /[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?/)) {
+        throw new GradleException('Git 版本标签格式无效：' + description.text.trim())
+    }
+    tag = match[0][1]
+    distance = match[0][2]
+    resolvedVersion = distance == '0' ? tag : tag + '-' + distance + '-g' + match[0][3]
+} else {
+    resolvedVersion = '0.0.0-dev-g' + revision.substring(0, 12)
+}
+resolvedVersion += dirtySuffix
+def annotated = tag != null && gitOutput(['cat-file', '-t', 'refs/tags/' + tag]).text.trim() == 'tag'
+def expectedTag = project.findProperty('releaseTag')?.toString()
+version = resolvedVersion
+ext.modVersion = resolvedVersion
+ext.gitBuildVersion = resolvedVersion
+ext.gitBuildTag = tag
+ext.gitBuildRevision = revision
+def information = [version: resolvedVersion, tag: tag, revision: revision, dirty: dirty, distance: distance, annotated: annotated]
+tasks.register('versionInfo') {
+    group = 'help'
+    description = '显示本仓实际构建版本及 Git 来源。'
+    doLast {
+        println('QZ_VERSION=' + resolvedVersion)
+        println('QZ_VERSION_INFO=' + JsonOutput.toJson(information))
+    }
+}
+def releaseCheck = tasks.register('verifyReleaseVersion') {
+    group = 'verification'
+    description = '校验正式发布使用干净工作区的精确 annotated 版本标签。'
+    doLast {
+        if (tag == null || distance != '0' || dirty || !annotated) {
+            throw new GradleException('正式发布需要干净工作区的精确 annotated 版本标签；当前版本：' + resolvedVersion)
+        }
+        if (expectedTag != null && expectedTag != tag) {
+            throw new GradleException('发布输入与构建标签不一致：' + expectedTag + ' / ' + tag)
+        }
+        println('发布版本已确认：' + tag)
+    }
+}
+plugins.withId('maven-publish') {
+    // 约定插件在 afterEvaluate 读取 RELEASE_VERSION；最终统一绑定可阻断该独立覆盖。
+    gradle.projectsEvaluated {
+        if (project.version.toString() != resolvedVersion || project.ext.modVersion.toString() != resolvedVersion) {
+            throw new GradleException('自身版本必须保持 Git 解析结果：' + resolvedVersion)
+        }
+        publishing.publications.withType(MavenPublication).all { publication ->
+            publication.version = resolvedVersion
+        }
+        tasks.withType(PublishToMavenRepository).all { task ->
+            if (task.repository.url.scheme != 'file' || task.repository.name.equalsIgnoreCase('MavenCentral')) {
+                task.dependsOn releaseCheck
+            }
+        }
+    }
+}
+tasks.matching { it.name in ['prepareMavenCentralPublishing', 'publishToMavenCentral', 'publishAndReleaseToMavenCentral'] }.all {
+    dependsOn releaseCheck
+}

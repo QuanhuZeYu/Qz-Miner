@@ -33,6 +33,19 @@
  *
  * For more details, see https://docs.gradle.org/8.0.1/userguide/java_library_plugin.html#sec:java_library_configurations_graph
  */
+def uilibVersion = providers.gradleProperty("uilibVersion").get()
+def requiresUilibWorkspace = uilibVersion.contains("-miner-ui")
+def hasUilibRepository = project.hasProperty("uilibRepository")
+// 首次 IDE 配置可完成；真正解析未发布制品时再要求明确的仓库。
+configurations.configureEach { configuration ->
+    configuration.incoming.beforeResolve {
+        if (requiresUilibWorkspace && !hasUilibRepository
+            && configuration.allDependencies.any { it.group == "asia.quanhuzeyu.uilib" }) {
+            throw new GradleException("当前 UILib ${uilibVersion} 尚未发布，请配置 -PuilibRepository=<Maven URI> 或 UILIB_REPOSITORY；工作站默认读取 .local/maven。")
+        }
+    }
+}
+
 dependencies {
     // GTNH 编译基线在此统一声明，与 Qz-UILib 对齐。
     // 2.8.x 的跨基线编译实证需临时排除指向已废弃坐标 com.github.GTNewHorizons:CodeChickenLib 的
@@ -48,13 +61,9 @@ dependencies {
     runtimeOnlyNonPublishable(project.elytraModpackVersion.gtnhdev("Hodgepodge"))
     runtimeOnlyNonPublishable(project.elytraModpackVersion.gtnhdev("Galaxy-Space-GTNH"))
     // Core 是独立 Java8 公共库；Forge 宿主单独安装，不内嵌到 Miner。
-    // 正式宿主由 GitHub Release 解析后反混淆；本地组合仅消费显式 Maven 仓的开发件。
-    def uilibVersion = providers.gradleProperty("uilibVersion").get()
-    if (uilibVersion.contains("-miner-ui") && !project.hasProperty("uilibRepository")) {
-        throw new GradleException("此分支需要尚未发布的 UILib ${uilibVersion}，请显式提供 -PuilibRepository=<Maven URI>；参数见 README。")
-    }
+    // 正式宿主由 GitHub Release 解析后反混淆；未发布组合只消费 Maven 开发件。
     def core = "asia.quanhuzeyu.uilib:core:${uilibVersion}:java8"
-    def host = project.hasProperty("uilibRepository")
+    def host = hasUilibRepository || requiresUilibWorkspace
         ? "asia.quanhuzeyu.uilib:minecraft-host:${uilibVersion}:development-java8"
         : rfg.deobf("qz-uilib-release:qz_uilib:${uilibVersion}")
     devOnlyNonPublishable(core) { transitive = false }

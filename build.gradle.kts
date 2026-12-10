@@ -3,12 +3,7 @@ plugins {
     id("com.gtnewhorizons.gtnhconvention")
 }
 
-// tag 提交直接使用 tag 名，后续提交由 Git 自动追加距离与哈希。
-val buildVersion = providers.exec {
-    commandLine("git", "describe", "--tags", "--match", "[0-9]*.[0-9]*.[0-9]*")
-}.standardOutput.asText.map { it.trim() }.get()
-version = buildVersion
-extra["modVersion"] = buildVersion
+apply(from = "gradle/git-version.gradle")
 
 apply(from = "gradle/network-version.gradle.kts")
 apply(from = "gradle/shaders.gradle.kts")

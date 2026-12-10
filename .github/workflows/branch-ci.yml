@@ -27,3 +27,5 @@ jobs:
 
       - name: Verify
         uses: ./.github/actions/verify
+        with:
+          uilib-repository: ${{ vars.UILIB_REPOSITORY }}

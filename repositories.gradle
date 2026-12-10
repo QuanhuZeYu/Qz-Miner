@@ -1,3 +1,27 @@
+def workspaceRoot = rootProject.projectDir.parentFile?.name == "projects" ?
+    rootProject.projectDir.parentFile.parentFile : null
+def repositorySetting = { propertyName, environmentName, defaultPaths ->
+    def configured = providers.gradleProperty(propertyName)
+        .orElse(providers.environmentVariable(environmentName)).orNull
+        ?: project.findProperty(propertyName)?.toString()
+    if (configured != null && !configured.trim().isEmpty()) {
+        return configured
+    }
+    if (workspaceRoot != null) {
+        def directory = defaultPaths.collect { new File(workspaceRoot, it) }.find { it.isDirectory() }
+        if (directory != null) {
+            return directory.toURI().toString()
+        }
+    }
+    return null
+}
+
+def uilibRepository = repositorySetting("uilibRepository", "UILIB_REPOSITORY",
+    [".local/maven", "build/uilib-maven", "build/maven"])
+if (uilibRepository != null) {
+    project.ext.uilibRepository = uilibRepository
+}
+
 repositories {
     mavenCentral()
     maven {
@@ -11,10 +35,10 @@ repositories {
         metadataSources { artifact() }
         content { includeGroup("qz-uilib-release") }
     }
-    if (project.hasProperty("uilibRepository")) {
+    if (uilibRepository != null) {
         def local = maven {
             name = "UILibWorkspace"
-            url = uri(project.property("uilibRepository"))
+            url = uri(uilibRepository)
         }
         exclusiveContent {
             forRepositories(local)
