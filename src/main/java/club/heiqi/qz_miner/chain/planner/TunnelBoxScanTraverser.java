@@ -11,6 +11,11 @@ public class TunnelBoxScanTraverser extends SpatialScanTraverser {
     private int depth;
     private int a;
     private int b;
+    private int prefetchDepth;
+    private int prefetchA;
+    private int prefetchB;
+    private int prefetchedCoordinates;
+    private boolean prefetchFinished;
     private boolean active;
 
     public TunnelBoxScanTraverser(int face) {
@@ -23,6 +28,11 @@ public class TunnelBoxScanTraverser extends SpatialScanTraverser {
     @Override
     public void seed(ChainSearchContext context) {
         active = false;
+        prefetchDepth = 0;
+        prefetchA = -1;
+        prefetchB = -1;
+        prefetchedCoordinates = 0;
+        prefetchFinished = false;
         candidate.clear();
         resetTarget();
         context.getVisited().add(context.getOrigin());
@@ -47,8 +57,12 @@ public class TunnelBoxScanTraverser extends SpatialScanTraverser {
     }
 
     private TraversalStepResult enqueueNextSlice(ChainSearchContext context, ParallelTickControl control) {
-        prefetchSlice(context);
         while (a <= 1) {
+            prefetchSlice(context, control);
+            TraversalStepResult stopped = TraversalBudget.observe(control);
+            if (stopped != TraversalStepResult.CONTINUE) {
+                return stopped;
+            }
             TraversalStepResult result = candidate.isPending()
                     ? commitPending(context, control) : discover(context, control);
             if (result != TraversalStepResult.CONTINUE) {
@@ -60,17 +74,28 @@ public class TunnelBoxScanTraverser extends SpatialScanTraverser {
         return TraversalStepResult.CONTINUE;
     }
 
-    private void prefetchSlice(ChainSearchContext context) {
+    private void prefetchSlice(ChainSearchContext context, ParallelTickControl control) {
+        if (prefetchedCoordinates > RuleReadContext.LOOKAHEAD_TARGETS / 2) {
+            return;
+        }
         ChainTarget origin = context.getOrigin();
-        for (int nextA = a; nextA <= 1; nextA++) {
-            int firstB = nextA == a ? b : -1;
-            for (int nextB = firstB; nextB <= 1; nextB++) {
-                ChainTarget next = new ChainTarget(
-                        origin.getX() + forward.getX() * depth + lateralA.getX() * nextA + lateralB.getX() * nextB,
-                        origin.getY() + forward.getY() * depth + lateralA.getY() * nextA + lateralB.getY() * nextB,
-                        origin.getZ() + forward.getZ() * depth + lateralA.getZ() * nextA + lateralB.getZ() * nextB);
-                if (!context.getVisited().contains(next)) {
-                    context.getRuleReads().request(next);
+        while (!prefetchFinished && prefetchedCoordinates < RuleReadContext.LOOKAHEAD_TARGETS) {
+            if (control.shouldYield() || control.isCancelRequested()) {
+                return;
+            }
+            ChainTarget next = createCandidate(origin, prefetchDepth, prefetchA, prefetchB);
+            if (!context.getVisited().contains(next)) {
+                context.getRuleReads().request(next);
+            }
+            prefetchedCoordinates++;
+            prefetchB++;
+            if (prefetchB > 1) {
+                prefetchB = -1;
+                prefetchA++;
+                if (prefetchA > 1) {
+                    prefetchA = -1;
+                    prefetchDepth++;
+                    prefetchFinished = !hasNextSliceDepth(prefetchDepth, context.getMaxRadius());
                 }
             }
         }
@@ -102,13 +127,20 @@ public class TunnelBoxScanTraverser extends SpatialScanTraverser {
     }
 
     private ChainTarget createCandidate(ChainTarget origin) {
+        return createCandidate(origin, depth, a, b);
+    }
+
+    private ChainTarget createCandidate(ChainTarget origin, int nextDepth, int nextA, int nextB) {
         return new ChainTarget(
-                origin.getX() + forward.getX() * depth + lateralA.getX() * a + lateralB.getX() * b,
-                origin.getY() + forward.getY() * depth + lateralA.getY() * a + lateralB.getY() * b,
-                origin.getZ() + forward.getZ() * depth + lateralA.getZ() * a + lateralB.getZ() * b);
+                origin.getX() + forward.getX() * nextDepth + lateralA.getX() * nextA + lateralB.getX() * nextB,
+                origin.getY() + forward.getY() * nextDepth + lateralA.getY() * nextA + lateralB.getY() * nextB,
+                origin.getZ() + forward.getZ() * nextDepth + lateralA.getZ() * nextA + lateralB.getZ() * nextB);
     }
 
     private void advanceCursor() {
+        if (prefetchedCoordinates > 0) {
+            prefetchedCoordinates--;
+        }
         b++;
         if (b > 1) {
             b = -1;

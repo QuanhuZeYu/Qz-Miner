@@ -21,7 +21,10 @@ final class PlanningCandidateGate {
         }
 
         if (blockReader != null && !blockReader.isReady(target)) {
-            return control.isCancelRequested() ? CommitResult.TERMINATED : CommitResult.YIELDED;
+            if (control.isCancelRequested()) {
+                return CommitResult.TERMINATED;
+            }
+            return control.shouldYield() ? CommitResult.YIELDED : CommitResult.WAITING;
         }
         boolean observedAir = blockReader != null && blockReader.isOriginalAir(target);
         if (control == null || control.isCancelRequested()) {
@@ -57,7 +60,7 @@ final class PlanningCandidateGate {
 
     /**
      * 提交结果 → 遍历步骤结论：已提交（AIR/NORMAL）返回 null 表示调用方继续；
-     * YIELDED/TERMINATED 返回对应步骤（YIELDED 在真实取消时升格 TERMINATED）。
+     * WAITING/YIELDED/TERMINATED 返回对应步骤，取消始终优先于等待或让出。
      * 调用方在让出或终止结论后保存 cursor，保持循环游标所有权。
      * 全部 traverser 共用此映射。
      */
@@ -66,6 +69,8 @@ final class PlanningCandidateGate {
             case AIR_COMMITTED:
             case NORMAL_COMMITTED:
                 return null;
+            case WAITING:
+                return waitOrTerminate(control);
             case TERMINATED:
                 return TraversalStepResult.TERMINATED;
             default:
@@ -88,6 +93,14 @@ final class PlanningCandidateGate {
                 ? TraversalStepResult.TERMINATED : TraversalStepResult.YIELDED;
     }
 
+    /** 输入尚未准备时保留候选事务；预算耗尽仍按跨 tick 让出处理。 */
+    static TraversalStepResult waitOrTerminate(ParallelTickControl control) {
+        if (control == null || control.isCancelRequested()) {
+            return TraversalStepResult.TERMINATED;
+        }
+        return control.shouldYield() ? TraversalStepResult.YIELDED : TraversalStepResult.WAITING;
+    }
+
     /** 候选坐标的方块读取边界。 */
     @FunctionalInterface
     interface CandidateBlockReader {
@@ -100,6 +113,7 @@ final class PlanningCandidateGate {
     enum CommitResult {
         AIR_COMMITTED,
         NORMAL_COMMITTED,
+        WAITING,
         YIELDED,
         TERMINATED
     }

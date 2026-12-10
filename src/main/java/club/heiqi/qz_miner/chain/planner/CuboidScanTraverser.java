@@ -10,6 +10,11 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
     private int x;
     private int y;
     private int z;
+    private int prefetchX;
+    private int prefetchY;
+    private int prefetchZ;
+    private int prefetchedCoordinates;
+    private boolean prefetchFinished;
     private ChainTarget currentTarget;
     private RuleReadContext pinnedReads;
     private Phase phase;
@@ -26,6 +31,11 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
         x = bounds.getMinX();
         y = bounds.getMinY();
         z = bounds.getMinZ();
+        prefetchX = x;
+        prefetchY = y;
+        prefetchZ = z;
+        prefetchedCoordinates = 0;
+        prefetchFinished = false;
         currentTarget = null;
         phase = Phase.COMMIT_CANDIDATE;
         finished = false;
@@ -43,16 +53,18 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
             if (context.getConfirmedCount() >= context.getMaxTargets()) return TraversalStepResult.COMPLETED;
             if (control.shouldYield()) return TraversalStepResult.YIELDED;
 
+            prefetch(context, control);
+            TraversalStepResult stopped = TraversalBudget.observe(control);
+            if (stopped != TraversalStepResult.CONTINUE) {
+                return stopped;
+            }
             if (currentTarget == null) {
                 currentTarget = new ChainTarget(x, y, z);
             }
             if (pinnedReads == null) {
                 RuleReadContext reads = context.getRuleReads();
-                if (!reads.isReady(currentTarget)) {
-                    prefetch(context);
-                }
                 if (!reads.pin(currentTarget)) {
-                    return yieldOrTerminate(control);
+                    return PlanningCandidateGate.waitOrTerminate(control);
                 }
                 pinnedReads = reads;
             }
@@ -104,6 +116,9 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
         release();
         currentTarget = null;
         phase = Phase.COMMIT_CANDIDATE;
+        if (prefetchedCoordinates > 0) {
+            prefetchedCoordinates--;
+        }
         if (x != bounds.getMaxX()) {
             x++;
         } else if (y != bounds.getMaxY()) {
@@ -125,23 +140,27 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
         }
     }
 
-    private void prefetch(ChainSearchContext context) {
-        int nextX = x;
-        int nextY = y;
-        int nextZ = z;
-        for (int count = 0; count < RuleReadContext.LOOKAHEAD_TARGETS; count++) {
-            context.getRuleReads().request(new ChainTarget(nextX, nextY, nextZ));
-            if (nextX != bounds.getMaxX()) {
-                nextX++;
-            } else if (nextY != bounds.getMaxY()) {
-                nextX = bounds.getMinX();
-                nextY++;
-            } else if (nextZ != bounds.getMaxZ()) {
-                nextX = bounds.getMinX();
-                nextY = bounds.getMinY();
-                nextZ++;
-            } else {
+    private void prefetch(ChainSearchContext context, ParallelTickControl control) {
+        if (prefetchedCoordinates > RuleReadContext.LOOKAHEAD_TARGETS / 2) {
+            return;
+        }
+        while (!prefetchFinished && prefetchedCoordinates < RuleReadContext.LOOKAHEAD_TARGETS) {
+            if (control.shouldYield() || control.isCancelRequested()) {
                 return;
+            }
+            context.getRuleReads().request(new ChainTarget(prefetchX, prefetchY, prefetchZ));
+            prefetchedCoordinates++;
+            if (prefetchX != bounds.getMaxX()) {
+                prefetchX++;
+            } else if (prefetchY != bounds.getMaxY()) {
+                prefetchX = bounds.getMinX();
+                prefetchY++;
+            } else if (prefetchZ != bounds.getMaxZ()) {
+                prefetchX = bounds.getMinX();
+                prefetchY = bounds.getMinY();
+                prefetchZ++;
+            } else {
+                prefetchFinished = true;
             }
         }
     }

@@ -43,6 +43,8 @@ public final class ChainTraversalSupport {
                 return ParallelTaskResult.CONTINUE;
             case YIELDED:
                 return ParallelTaskResult.YIELDED;
+            case WAITING:
+                return ParallelTaskResult.WAITING;
             case COMPLETED:
                 return ParallelTaskResult.COMPLETED;
             case TERMINATED:

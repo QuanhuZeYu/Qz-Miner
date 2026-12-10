@@ -29,6 +29,9 @@ public class LoggingFloodFillTraverser implements BudgetedChainTraverser {
         private int x;
         private int y;
         private int z;
+        private int prefetchX;
+        private int prefetchY;
+        private int prefetchZ;
 
         private LoggingNeighbors(int layers) {
             this.layers = layers;
@@ -44,6 +47,9 @@ public class LoggingFloodFillTraverser implements BudgetedChainTraverser {
             x = -layers;
             y = -layers;
             z = -layers;
+            prefetchX = -layers;
+            prefetchY = -layers;
+            prefetchZ = -layers;
         }
 
         @Override
@@ -55,52 +61,31 @@ public class LoggingFloodFillTraverser implements BudgetedChainTraverser {
         }
 
         @Override
-        protected void prefetchFrom(ChainSearchContext context, ChainTarget source, int limit) {
-            if (source == null) {
-                return;
-            }
-            int nextX = source.equals(center) ? x : -layers;
-            int nextY = source.equals(center) ? y : -layers;
-            int nextZ = source.equals(center) ? z : -layers;
-            boolean missing = false;
-            for (int count = 0; count < limit && nextX <= layers; count++) {
-                if (nextX != 0 || nextY != 0 || nextZ != 0) {
-                    ChainTarget next = new ChainTarget(source.getX() + nextX, source.getY() + nextY,
-                            source.getZ() + nextZ);
-                    if (!isExcluded(context, next) && !context.getRuleReads().read(next).isPrepared()) {
+        protected int prefetchNext(ChainSearchContext context, ParallelTickControl control, int limit) {
+            int advanced = 0;
+            while (prefetchX <= layers && advanced < limit) {
+                if (control.shouldYield() || control.isCancelRequested()) {
+                    break;
+                }
+                if (prefetchX != 0 || prefetchY != 0 || prefetchZ != 0) {
+                    ChainTarget next = new ChainTarget(center.getX() + prefetchX, center.getY() + prefetchY,
+                            center.getZ() + prefetchZ);
+                    if (!isExcluded(context, next)) {
                         context.getRuleReads().request(next);
-                        missing = true;
                     }
                 }
-                nextZ++;
-                if (nextZ > layers) {
-                    nextZ = -layers;
-                    nextY++;
-                    if (nextY > layers) {
-                        nextY = -layers;
-                        nextX++;
+                prefetchZ++;
+                if (prefetchZ > layers) {
+                    prefetchZ = -layers;
+                    prefetchY++;
+                    if (prefetchY > layers) {
+                        prefetchY = -layers;
+                        prefetchX++;
                     }
                 }
+                advanced++;
             }
-            if (!missing || layers != 1) {
-                return;
-            }
-            // 默认一层邻接只在真实 ready 缺口时补同方向的第二步，最多另加 26 点。
-            // 不扫描整块空间，也不把这些预测坐标提交给过滤、visited 或 frontier。
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dy = -1; dy <= 1; dy++) {
-                    for (int dz = -1; dz <= 1; dz++) {
-                        if (dx == 0 && dy == 0 && dz == 0) {
-                            continue;
-                        }
-                        ChainTarget next = new ChainTarget(source.getX() + dx * 2, source.getY() + dy * 2,
-                                source.getZ() + dz * 2);
-                        if (!isExcluded(context, next) && !context.getRuleReads().read(next).isPrepared()) {
-                            context.getRuleReads().request(next);
-                        }
-                    }
-                }
-            }
+            return advanced;
         }
 
         @Override

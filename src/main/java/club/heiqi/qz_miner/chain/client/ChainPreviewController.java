@@ -334,6 +334,16 @@ public class ChainPreviewController {
                 "chain-preview-" + target.getX() + "-" + target.getY() + "-" + target.getZ(),
                 new ParallelTickTask() {
                     @Override
+                    public void prepare(java.util.function.BooleanSupplier hasBudget) {
+                        source.prepare(hasBudget);
+                    }
+
+                    @Override
+                    public long preparationRevision() {
+                        return source.preparationRevision();
+                    }
+
+                    @Override
                     public ParallelTaskResult run(ParallelTickControl control) {
                         return source.run(control);
                     }
@@ -386,7 +396,7 @@ public class ChainPreviewController {
             requestId);
     }
 
-    /** CLIENT_PRE 已沿 endStage 到达安全边界；主线程只准备下一小窗或导入远端一小批。 */
+    /** 本地事实在 CLIENT_PRE 同窗准备；远端仍在 CLIENT_POST 仅导入原有一小批。 */
     private void preparePreviewSource() {
         PreviewSession session = currentPreviewSession;
         if (session == null || !session.isOpen() || !isPreviewStillValid(session)
@@ -395,7 +405,7 @@ public class ChainPreviewController {
         }
         PreviewSource source = session.getSource();
         TickTimeBudget budget = MyMod.parallelTickExecutor.currentTimeBudget(ParallelTickStage.CLIENT_POST);
-        if (source == null || budget == null) {
+        if (source == null || source.usesStagePreparation() || budget == null) {
             return;
         }
         try {

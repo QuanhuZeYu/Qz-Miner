@@ -255,6 +255,8 @@ final class LoadedPlanningWorldView implements RuleReadContext {
                 }
             } catch (RuntimeException | LinkageError failure) {
                 preparationFailure = failure;
+                // 失败也是可观察的终局进展，让等待中的 worker 回到既有异常收口。
+                preparationRevision++;
                 return;
             }
         }

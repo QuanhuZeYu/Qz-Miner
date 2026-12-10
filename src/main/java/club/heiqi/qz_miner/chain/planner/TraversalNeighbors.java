@@ -6,6 +6,7 @@ import club.heiqi.qz_miner.parallel.ParallelTickControl;
 abstract class TraversalNeighbors {
     private final TraversalCandidate candidate = new TraversalCandidate();
     private RuleReadContext centerReads;
+    private int prefetchedNeighbors;
     protected ChainTarget center;
 
     final void begin(ChainTarget source) {
@@ -21,6 +22,7 @@ abstract class TraversalNeighbors {
         }
         center = null;
         candidate.clear();
+        prefetchedNeighbors = 0;
         resetCursor();
     }
 
@@ -29,9 +31,16 @@ abstract class TraversalNeighbors {
         if (prepared != TraversalStepResult.CONTINUE) {
             return prepared;
         }
-        prefetchFrom(context, center, RuleReadContext.LOOKAHEAD_TARGETS);
         while (hasNext()) {
             TraversalStepResult stopped = TraversalBudget.observe(control);
+            if (stopped != TraversalStepResult.CONTINUE) {
+                return stopped;
+            }
+            if (prefetchedNeighbors <= RuleReadContext.LOOKAHEAD_TARGETS / 2) {
+                prefetchedNeighbors += prefetchNext(context, control,
+                        RuleReadContext.LOOKAHEAD_TARGETS - prefetchedNeighbors);
+            }
+            stopped = TraversalBudget.observe(control);
             if (stopped != TraversalStepResult.CONTINUE) {
                 return stopped;
             }
@@ -48,7 +57,7 @@ abstract class TraversalNeighbors {
     private TraversalStepResult commitPending(ChainSearchContext context, ParallelTickControl control) {
         TraversalStepResult result = candidate.filter(context, control, context.getNextFrontier());
         if (result == TraversalStepResult.CONTINUE) {
-            advanceCursor();
+            consumeNeighbor();
         }
         return result;
     }
@@ -59,13 +68,13 @@ abstract class TraversalNeighbors {
             if (control.shouldYield()) {
                 return PlanningCandidateGate.yieldOrTerminate(control);
             }
-            advanceCursor();
+            consumeNeighbor();
             context.recordDurableProgress();
             return TraversalStepResult.CONTINUE;
         }
         TraversalStepResult result = candidate.read(context, control, next);
         if (result == TraversalStepResult.CONTINUE && !candidate.isPending()) {
-            advanceCursor();
+            consumeNeighbor();
         }
         return result;
     }
@@ -74,19 +83,15 @@ abstract class TraversalNeighbors {
         return TraversalStepResult.CONTINUE;
     }
 
-    /** 当前层只声明一个小批候选及其邻域，不改变 BFS 或连通拓扑。 */
-    final void prefetchFrontier(ChainSearchContext context) {
-        int centers = 0;
-        for (ChainTarget source : context.getCurrentFrontier()) {
-            if (centers++ >= 2) {
-                break;
-            }
-            context.getRuleReads().request(source);
-            prefetchFrom(context, source, RuleReadContext.LOOKAHEAD_TARGETS);
+    private void consumeNeighbor() {
+        advanceCursor();
+        if (prefetchedNeighbors > 0) {
+            prefetchedNeighbors--;
         }
     }
 
-    protected void prefetchFrom(ChainSearchContext context, ChainTarget source, int limit) {}
+    /** 声明游标独立于业务游标；返回本次前移的邻接槽数，而非已捕获事实数。 */
+    protected abstract int prefetchNext(ChainSearchContext context, ParallelTickControl control, int limit);
 
     protected final boolean pinCenter(ChainSearchContext context) {
         RuleReadContext owner = context.getRuleReads();

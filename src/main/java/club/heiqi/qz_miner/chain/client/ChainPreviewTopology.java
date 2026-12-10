@@ -87,6 +87,17 @@ final class ChainPreviewTopology {
         disposeRequested = true;
     }
 
+    void disposeAtSafePoint() {
+        disposeRequested = true;
+        // 构建线程只断开有界代数据的根引用，不在取消安全点逐个拆解几何。
+        data = null;
+        if (activeUpdate != null) {
+            activeUpdate.release();
+            activeUpdate = null;
+        }
+        disposed = true;
+    }
+
     boolean isDisposed() {
         return disposeRequested || disposed;
     }
@@ -97,14 +108,17 @@ final class ChainPreviewTopology {
 
     private void checkLive() {
         if (disposeRequested || disposed) {
-            // 构建线程只断开有界代数据的根引用，不在取消安全点逐个拆解几何。
-            data = null;
-            if (activeUpdate != null) {
-                activeUpdate.release();
-                activeUpdate = null;
-            }
-            disposed = true;
-            throw new IllegalStateException("Streaming generation disposed");
+            disposeAtSafePoint();
+            throw new GenerationDisposedException();
+        }
+    }
+
+    /** 仅表示本代已收到释放请求，不代替拓扑顺序或事务完整性的违约异常。 */
+    static final class GenerationDisposedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        private GenerationDisposedException() {
+            super("Streaming generation disposed", null, false, false);
         }
     }
 
@@ -664,10 +678,10 @@ final class ChainPreviewTopology {
         }
 
         boolean advance(WorkGate gate) {
+            topology.checkLive();
             if (complete) {
                 return true;
             }
-            topology.checkLive();
             Data data = topology.data;
             if (phase == 0) {
                 if (shouldYield(gate)) {

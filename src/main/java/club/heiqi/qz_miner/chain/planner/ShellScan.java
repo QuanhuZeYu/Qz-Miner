@@ -1,10 +1,14 @@
 package club.heiqi.qz_miner.chain.planner;
 
+import java.util.ArrayDeque;
+
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 
 /** 有界立方壳层游标，按 X/Y/Z 字典顺序推进；接纳事务未完成时不推进坐标。 */
 final class ShellScan {
     private final TraversalCandidate candidate = new TraversalCandidate();
+    private final ArrayDeque<ChainTarget> prefetched = new ArrayDeque<ChainTarget>();
+    private ShellScan lookahead;
     private int depth;
     private long shellMinX;
     private long shellMaxX;
@@ -55,6 +59,8 @@ final class ShellScan {
         active = false;
         hasCoordinate = false;
         candidate.clear();
+        prefetched.clear();
+        lookahead = null;
     }
 
     void begin(ChainTarget origin, int nextDepth, int minX, int maxX, int minY, int maxY, int minZ, int maxZ) {
@@ -72,6 +78,8 @@ final class ShellScan {
         long firstZ = Math.max(minZ, shellMinZ);
         long lastZ = Math.min(maxZ, shellMaxZ);
         candidate.clear();
+        prefetched.clear();
+        lookahead = null;
         active = true;
         hasCoordinate = firstX <= lastX && firstY <= lastY && firstZ <= lastZ;
         if (!hasCoordinate) {
@@ -85,12 +93,17 @@ final class ShellScan {
         endZ = (int) lastZ;
         y = startY;
         selectRow();
+        lookahead = new ShellScan(this);
     }
 
     TraversalStepResult step(ChainSearchContext context, ParallelTickControl control) {
-        prefetch(context, control);
         int committed = 0;
         while (hasCoordinate && committed < RuleReadContext.LOOKAHEAD_TARGETS) {
+            prefetch(context, control);
+            TraversalStepResult stopped = TraversalBudget.observe(control);
+            if (stopped != TraversalStepResult.CONTINUE) {
+                return stopped;
+            }
             TraversalStepResult result = candidate.isPending()
                     ? commitPending(context, control) : discover(context, control);
             if (result != TraversalStepResult.CONTINUE) {
@@ -100,8 +113,11 @@ final class ShellScan {
                 committed++;
             }
         }
+        if (hasCoordinate) {
+            prefetch(context, control);
+        }
         if (!hasCoordinate) {
-            // 小窗只交替生产与 drain；整壳游标提交完毕才推进 scanDepth。
+            // 声明游标可以先行，整壳业务游标提交完毕才推进 scanDepth。
             context.setScanDepth(depth);
             reset();
         }
@@ -109,9 +125,21 @@ final class ShellScan {
     }
 
     private void prefetch(ChainSearchContext context, ParallelTickControl control) {
-        ShellScan lookahead = new ShellScan(this);
+        while (!prefetched.isEmpty() && isBefore(prefetched.peek(), x, y, z)) {
+            prefetched.poll();
+        }
+        if (lookahead != null && ((lookahead.hasCoordinate
+                && isBefore(lookahead.x, lookahead.y, lookahead.z, x, y, z))
+                || (!lookahead.hasCoordinate && prefetched.isEmpty()))) {
+            // 主游标可因精确空区段一次跳过多行；丢弃已跨过的声明位置后从新安全点继续。
+            lookahead = new ShellScan(this);
+        }
+        if (lookahead == null || prefetched.size() > RuleReadContext.LOOKAHEAD_TARGETS / 2) {
+            return;
+        }
         RuleReadContext reads = context.getRuleReads();
-        for (int count = 0; count < RuleReadContext.LOOKAHEAD_TARGETS && lookahead.hasCoordinate; count++) {
+        for (int count = 0; count < RuleReadContext.LOOKAHEAD_TARGETS
+                && prefetched.size() < RuleReadContext.LOOKAHEAD_TARGETS && lookahead.hasCoordinate; count++) {
             if (control.shouldYield() || control.isCancelRequested()) {
                 return;
             }
@@ -123,8 +151,23 @@ final class ShellScan {
             if (!context.getVisited().contains(next)) {
                 reads.request(next);
             }
+            prefetched.add(next);
             lookahead.advance();
         }
+    }
+
+    private static boolean isBefore(ChainTarget target, int x, int y, int z) {
+        return isBefore(target.getX(), target.getY(), target.getZ(), x, y, z);
+    }
+
+    private static boolean isBefore(int firstX, int firstY, int firstZ, int x, int y, int z) {
+        if (firstX != x) {
+            return firstX < x;
+        }
+        if (firstY != y) {
+            return firstY < y;
+        }
+        return firstZ < z;
     }
 
     private TraversalStepResult commitPending(ChainSearchContext context, ParallelTickControl control) {

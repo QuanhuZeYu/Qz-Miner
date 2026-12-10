@@ -46,9 +46,6 @@ public final class ChainSearchAlgorithm {
         if (state.target.isEmpty() && context.getCurrentFrontier().isEmpty()) {
             return state.finishCurrentFrontier(context, control);
         }
-        if (state.target.isEmpty()) {
-            state.neighbors.prefetchFrontier(context);
-        }
         TraversalStepResult result = state.target.advance(context, control, matcher, consumer);
         if (result != TraversalStepResult.CONTINUE || !state.target.isAccepted()) {
             return result;
@@ -111,7 +108,7 @@ public final class ChainSearchAlgorithm {
         }
 
         private void reset() {
-            target.clear();
+            target.reset();
             neighbors.clear();
             phase = BudgetPhase.PROCESS_CURRENT_FRONTIER;
         }
@@ -128,8 +125,13 @@ public final class ChainSearchAlgorithm {
                 new ChainTarget(0, 1, 0), new ChainTarget(0, -1, 0),
                 new ChainTarget(0, 0, 1), new ChainTarget(0, 0, -1));
         private int index;
+        private int prefetchIndex;
 
-        @Override protected void resetCursor() { index = 0; }
+        @Override
+        protected void resetCursor() {
+            index = 0;
+            prefetchIndex = 0;
+        }
         @Override protected boolean hasNext() { return center != null && index < OFFSETS.size(); }
         @Override protected void advanceCursor() { index++; }
 
@@ -141,60 +143,22 @@ public final class ChainSearchAlgorithm {
         }
 
         @Override
-        protected void prefetchFrom(ChainSearchContext context, ChainTarget source, int limit) {
-            if (source == null) {
-                return;
-            }
-            int first = source.equals(center) ? index : 0;
-            int end = Math.min(OFFSETS.size(), first + limit);
-            boolean missing = false;
-            for (int cursor = first; cursor < end; cursor++) {
-                ChainTarget offset = OFFSETS.get(cursor);
-                ChainTarget next = new ChainTarget(source.getX() + offset.getX(), source.getY() + offset.getY(),
-                        source.getZ() + offset.getZ());
-                if (!isExcluded(context, next) && !context.getRuleReads().read(next).isPrepared()) {
-                    missing = true;
+        protected int prefetchNext(ChainSearchContext context, ParallelTickControl control, int limit) {
+            int advanced = 0;
+            while (prefetchIndex < OFFSETS.size() && advanced < limit) {
+                if (control.shouldYield() || control.isCancelRequested()) {
                     break;
                 }
-            }
-            if (!missing) {
-                return;
-            }
-            for (int cursor = first; cursor < end; cursor++) {
-                ChainTarget offset = OFFSETS.get(cursor);
-                ChainTarget next = new ChainTarget(source.getX() + offset.getX(), source.getY() + offset.getY(),
-                        source.getZ() + offset.getZ());
-                if (!isExcluded(context, next) && !context.getRuleReads().read(next).isPrepared()) {
+                ChainTarget offset = OFFSETS.get(prefetchIndex);
+                ChainTarget next = new ChainTarget(center.getX() + offset.getX(), center.getY() + offset.getY(),
+                        center.getZ() + offset.getZ());
+                if (!isExcluded(context, next)) {
                     context.getRuleReads().request(next);
                 }
+                prefetchIndex++;
+                advanced++;
             }
-            // 只预取直接邻接会让单线矿脉每确认一块就等待下一 tick。
-            // 仅真实邻接出现 ready 缺口时补最多 62 点的三跳小窗；已有事实不重复准备。
-            int requested = end - first;
-            for (int radius = 2; radius <= 3 && requested < limit; radius++) {
-                for (int dx = -radius; dx <= radius && requested < limit; dx++) {
-                    for (int dy = -radius; dy <= radius && requested < limit; dy++) {
-                        int dz = radius - Math.abs(dx) - Math.abs(dy);
-                        if (dz < 0) {
-                            continue;
-                        }
-                        ChainTarget low = new ChainTarget(source.getX() + dx, source.getY() + dy,
-                                source.getZ() - dz);
-                        if (!isExcluded(context, low) && !context.getRuleReads().read(low).isPrepared()) {
-                            context.getRuleReads().request(low);
-                        }
-                        requested++;
-                        if (dz > 0 && requested < limit) {
-                            ChainTarget high = new ChainTarget(source.getX() + dx, source.getY() + dy,
-                                    source.getZ() + dz);
-                            if (!isExcluded(context, high) && !context.getRuleReads().read(high).isPrepared()) {
-                                context.getRuleReads().request(high);
-                            }
-                            requested++;
-                        }
-                    }
-                }
-            }
+            return advanced;
         }
 
         @Override

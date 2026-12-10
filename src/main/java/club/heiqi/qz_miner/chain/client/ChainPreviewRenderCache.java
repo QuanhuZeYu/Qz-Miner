@@ -344,7 +344,7 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
             try {
                 if (batch == null) {
                     if (control.shouldYield()) {
-                        return ParallelTaskResult.YIELDED;
+                        return yieldOrTerminate(control);
                     }
                     batch = state.readTargets(owner.generation, owner.targetSequence,
                         owner.targetSequence == 0 ? 1 : TARGETS_PER_UPDATE);
@@ -363,7 +363,7 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
                         return ParallelTaskResult.TERMINATED;
                     }
                     if (control.shouldYield()) {
-                        return ParallelTaskResult.YIELDED;
+                        return yieldOrTerminate(control);
                     }
                     TargetRecord record = batch.getRecords().get(appendCursor);
                     owner.topology.append(record.getTarget(), record.getSemanticClass(), record.getSequence());
@@ -380,7 +380,7 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
                         return control.shouldYield() || !valid();
                     }
                 })) {
-                    return ParallelTaskResult.YIELDED;
+                    return yieldOrTerminate(control);
                 }
                 synchronized (taskLock) {
                     if (!valid()) {
@@ -409,6 +409,10 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
                     taskSubscription = null;
                 }
                 return ParallelTaskResult.COMPLETED;
+            } catch (ChainPreviewTopology.GenerationDisposedException disposed) {
+                // 只接纳拓扑自身的失效信号；其他运行时违约仍交给 Executor 报错。
+                cleanupAfterTermination();
+                return ParallelTaskResult.TERMINATED;
             } catch (RuntimeException failure) {
                 cleanupAfterTermination();
                 throw failure;
@@ -419,27 +423,37 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
             }
         }
 
+        private ParallelTaskResult yieldOrTerminate(ParallelTickControl control) {
+            if (control.isCancelRequested() || !valid()) {
+                cleanupAfterTermination();
+                return ParallelTaskResult.TERMINATED;
+            }
+            return ParallelTaskResult.YIELDED;
+        }
+
         @Override
         public void cleanupAfterTermination() {
-            int resetGeneration = -1;
             synchronized (taskLock) {
                 if (currentTask == this) {
                     currentTask = null;
                     taskSubscription = null;
-                    owner.topology.dispose();
                     if (pipeline == owner) {
                         // 放弃拓扑等价于场景重放，必须换 epoch，避免旧确认与新 revision 重名。
                         lifecycleEpoch++;
                         pipeline = null;
                         pending = null;
                         awaiting = null;
-                        resetGeneration = owner.generation;
+                        state.resetSceneSubmitted(owner.generation);
                     }
                 }
+                // 完成任务的迟到清理不能释放同一 pipeline 后继任务正在使用的拓扑。
+                if (pipeline != owner) {
+                    owner.topology.disposeAtSafePoint();
+                }
             }
-            if (resetGeneration >= 0) {
-                state.resetSceneSubmitted(resetGeneration);
-            }
+            batch = null;
+            update = null;
+            frozenVisuals = null;
         }
     }
 

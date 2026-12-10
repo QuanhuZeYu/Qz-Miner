@@ -5,7 +5,6 @@ import java.util.List;
 
 import club.heiqi.qz_miner.chain.executor.GregTechCableSessionState;
 import club.heiqi.qz_miner.chain.state.ChainSession;
-import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import net.minecraftforge.common.util.ForgeDirection;
 
@@ -74,7 +73,7 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
         if (seedReads == null) {
             RuleReadContext reads = context.getRuleReads();
             if (!reads.pin(seedTarget)) {
-                return PlanningCandidateGate.yieldOrTerminate(control);
+                return PlanningCandidateGate.waitOrTerminate(control);
             }
             seedReads = reads;
         }
@@ -171,7 +170,7 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
     }
 
     private void reset() {
-        target.clear();
+        target.reset();
         neighbors.clear();
         releaseSeed();
         seedTarget = null;
@@ -199,10 +198,12 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
     private final class ConnectedNeighbors extends TraversalNeighbors {
         private List<ForgeDirection> neighborDirections = Collections.emptyList();
         private int index;
+        private int prefetchIndex;
 
         @Override
         protected void resetCursor() {
             index = 0;
+            prefetchIndex = 0;
             neighborDirections = center == null ? Collections.emptyList() : null;
         }
 
@@ -215,7 +216,7 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
                 return PlanningCandidateGate.yieldOrTerminate(control);
             }
             if (!pinCenter(context)) {
-                return PlanningCandidateGate.yieldOrTerminate(control);
+                return PlanningCandidateGate.waitOrTerminate(control);
             }
             neighborDirections = resolveConnectedDirections(context);
             context.recordDurableProgress();
@@ -236,18 +237,24 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
         }
 
         @Override
-        protected void prefetchFrom(ChainSearchContext context, ChainTarget source, int limit) {
-            if (source == null || !source.equals(center) || neighborDirections == null) {
-                return;
-            }
-            int end = Math.min(neighborDirections.size(), index + limit);
-            for (int cursor = index; cursor < end; cursor++) {
-                ForgeDirection side = neighborDirections.get(cursor);
-                if (side != null && side != ForgeDirection.UNKNOWN) {
-                    context.getRuleReads().request(new ChainTarget(source.getX() + side.offsetX,
-                            source.getY() + side.offsetY, source.getZ() + side.offsetZ));
+        protected int prefetchNext(ChainSearchContext context, ParallelTickControl control, int limit) {
+            int advanced = 0;
+            while (prefetchIndex < neighborDirections.size() && advanced < limit) {
+                if (control.shouldYield() || control.isCancelRequested()) {
+                    break;
                 }
+                ForgeDirection side = neighborDirections.get(prefetchIndex);
+                if (side != null && side != ForgeDirection.UNKNOWN) {
+                    ChainTarget next = new ChainTarget(center.getX() + side.offsetX,
+                            center.getY() + side.offsetY, center.getZ() + side.offsetZ);
+                    if (!isExcluded(context, next)) {
+                        context.getRuleReads().request(next);
+                    }
+                }
+                prefetchIndex++;
+                advanced++;
             }
+            return advanced;
         }
 
         private List<ForgeDirection> resolveConnectedDirections(ChainSearchContext context) {

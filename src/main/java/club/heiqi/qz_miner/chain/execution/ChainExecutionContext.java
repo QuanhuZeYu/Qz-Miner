@@ -64,18 +64,13 @@ public final class ChainExecutionContext {
     private boolean planningCompletionObserved;
     private boolean executionStopPending;
     private volatile RuleReadContext planningReads;
-    private long preparationWorkRevision;
-
-    long getPreparationWorkRevision() { return preparationWorkRevision; }
 
     public void attachPlanningReads(RuleReadContext reads) { planningReads = reads; }
 
     public void preparePlanningReads(java.util.function.BooleanSupplier hasBudget) {
         RuleReadContext reads = planningReads;
         if (reads != null && !isExternalPlanningCancellationRequested()) {
-            long before = reads.preparationRevision();
             reads.prepare(hasBudget);
-            if (reads.preparationRevision() != before) preparationWorkRevision++;
         }
     }
 

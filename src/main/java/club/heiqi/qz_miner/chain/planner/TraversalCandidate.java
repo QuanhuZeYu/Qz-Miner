@@ -31,7 +31,7 @@ final class TraversalCandidate {
         if (pinned == null && target != null) {
             RuleReadContext owner = context.getRuleReads();
             if (!owner.pin(target)) {
-                return PlanningCandidateGate.yieldOrTerminate(control);
+                return PlanningCandidateGate.waitOrTerminate(control);
             }
             pinned = target;
             reads = owner;

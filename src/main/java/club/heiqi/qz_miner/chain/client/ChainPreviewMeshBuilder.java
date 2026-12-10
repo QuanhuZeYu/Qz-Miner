@@ -425,6 +425,11 @@ public class ChainPreviewMeshBuilder {
             topology.dispose();
         }
 
+        /** 仅由拥有此代的 worker 在安全点确认取消并断根。 */
+        void disposeAtSafePoint() {
+            topology.disposeAtSafePoint();
+        }
+
         public boolean isDisposed() {
             return topology.isDisposed();
         }

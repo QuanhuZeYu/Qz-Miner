@@ -199,6 +199,16 @@ public class ChainPlanningEventBridge {
             ParallelTickSubscription subscription = MyMod.ensureParallelTickExecutor().registerPre(
                     "shadow-plan-" + playerUUID,
                     new ParallelTickTask() {
+                        @Override
+                        public void prepare(java.util.function.BooleanSupplier hasBudget) {
+                            context.preparePlanningReads(hasBudget);
+                        }
+
+                        @Override
+                        public long preparationRevision() {
+                            return searchContext.getRuleReads().preparationRevision();
+                        }
+
                         @Override public ParallelTaskResult run(ParallelTickControl control) {
                             try {
                                 ParallelTaskResult result = runShadowSlice(control, playerUUID, serverRoundId, planningGen, traverser,
@@ -297,7 +307,8 @@ public class ChainPlanningEventBridge {
         }
 
         boolean shouldContinue = traversalResult == TraversalStepResult.CONTINUE
-                || traversalResult == TraversalStepResult.YIELDED;
+                || traversalResult == TraversalStepResult.YIELDED
+                || traversalResult == TraversalStepResult.WAITING;
         if (!shouldContinue) {
             // PlanCompleted 成功入队后公开完成状态，异常统一发布单次 PlanCancelled。
             boolean completed = tryCompletePlanningOrCancel(context, confirmedCount,

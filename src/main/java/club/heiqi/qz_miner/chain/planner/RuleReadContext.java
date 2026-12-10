@@ -59,7 +59,9 @@ public interface RuleReadContext extends AutoCloseable {
     default boolean pin(ChainTarget target) { return true; }
     default void release(ChainTarget target) {}
 
+    /** 所属主线程在共享预算内准备小窗事实；调用方负责与同任务遍历及 close 互斥。 */
     default void prepare(BooleanSupplier hasBudget) {}
+    /** 跨线程可见的准备进展；新增事实或准备失败后变化，用于唤醒等待中的遍历。 */
     default long preparationRevision() { return 0L; }
     @Override default void close() {}
 

@@ -1,5 +1,8 @@
 package club.heiqi.qz_miner.chain.planner;
 
+import java.util.Iterator;
+import java.util.Queue;
+
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 
 /** 队首目标的可恢复终裁；consumer 正常返回之后才确认，异常不提前推进阶段。 */
@@ -8,6 +11,9 @@ final class TraversalTarget {
     private ChainTarget target;
     private ChainTarget pinned;
     private RuleReadContext reads;
+    private Queue<ChainTarget> prefetchedFrontier;
+    private int prefetchedTargets;
+    private boolean frontierPrefetched;
     private Phase phase = Phase.READ_FRONTIER;
 
     TraversalTarget(boolean recheckFilter) {
@@ -28,6 +34,13 @@ final class TraversalTarget {
 
     boolean isAccepted() {
         return phase == Phase.ACCEPTED;
+    }
+
+    void reset() {
+        clear();
+        prefetchedFrontier = null;
+        prefetchedTargets = 0;
+        frontierPrefetched = false;
     }
 
     void clear() {
@@ -68,12 +81,12 @@ final class TraversalTarget {
             if (next != null) {
                 RuleReadContext owner = context.getRuleReads();
                 if (!owner.pin(next)) {
-                    return PlanningCandidateGate.yieldOrTerminate(control);
+                    return PlanningCandidateGate.waitOrTerminate(control);
                 }
                 pinned = next;
                 reads = owner;
             }
-            context.getRuleReads().prefetch(context.getCurrentFrontier(), RuleReadContext.LOOKAHEAD_TARGETS);
+            prefetch(context, control);
         }
         PlanningCandidateGate.CommitResult result =
                 context.tryCommitPlanningCandidate(control, context.getCurrentFrontier().peek());
@@ -82,12 +95,47 @@ final class TraversalTarget {
             return stopped;
         }
         target = context.getCurrentFrontier().poll();
+        if (target != null && prefetchedTargets > 0) {
+            prefetchedTargets--;
+        }
+        // BFS 换层与空间装填均等当前队列清空才追加；到尾后不在剩余短队列上反复迭代。
+        if (context.getCurrentFrontier().isEmpty()) {
+            frontierPrefetched = false;
+        }
         if (target == null || result == PlanningCandidateGate.CommitResult.AIR_COMMITTED) {
             clear();
         } else {
             phase = recheckFilter ? Phase.FILTER : Phase.MATCH;
         }
         return TraversalStepResult.CONTINUE;
+    }
+
+    /** 队首消费只递减声明水位，低水位时才有界跳过旧窗并声明新尾段。 */
+    private void prefetch(ChainSearchContext context, ParallelTickControl control) {
+        Queue<ChainTarget> frontier = context.getCurrentFrontier();
+        if (prefetchedFrontier != frontier) {
+            prefetchedFrontier = frontier;
+            prefetchedTargets = 0;
+            frontierPrefetched = false;
+        }
+        if (frontierPrefetched || prefetchedTargets > RuleReadContext.LOOKAHEAD_TARGETS / 2) {
+            return;
+        }
+        int remainingToSkip = prefetchedTargets;
+        Iterator<ChainTarget> cursor = frontier.iterator();
+        while (prefetchedTargets < RuleReadContext.LOOKAHEAD_TARGETS && cursor.hasNext()) {
+            if (control.shouldYield() || control.isCancelRequested()) {
+                return;
+            }
+            ChainTarget next = cursor.next();
+            if (remainingToSkip > 0) {
+                remainingToSkip--;
+                continue;
+            }
+            context.getRuleReads().request(next);
+            prefetchedTargets++;
+        }
+        frontierPrefetched = !cursor.hasNext();
     }
 
     private TraversalStepResult filter(ChainSearchContext context, ParallelTickControl control) {

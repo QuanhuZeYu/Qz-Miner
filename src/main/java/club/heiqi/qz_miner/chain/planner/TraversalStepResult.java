@@ -15,6 +15,11 @@ public enum TraversalStepResult {
     YIELDED,
 
     /**
+     * 当前候选尚未准备，等待主线程补充冻结事实。
+     */
+    WAITING,
+
+    /**
      * 遍历已经自然完成。
      */
     COMPLETED,

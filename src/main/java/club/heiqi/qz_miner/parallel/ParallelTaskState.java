@@ -20,6 +20,11 @@ public enum ParallelTaskState {
     YIELDED,
 
     /**
+     * 任务已到达安全边界，等待主线程准备输入。
+     */
+    WAITING,
+
+    /**
      * 外部已经请求取消，等待任务在安全点响应。
      */
     CANCEL_REQUESTED,

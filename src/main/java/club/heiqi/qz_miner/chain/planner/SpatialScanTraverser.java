@@ -2,12 +2,12 @@ package club.heiqi.qz_miner.chain.planner;
 
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 
-/** 空间遍历统一驱动：小窗装填与终裁交替，拒绝目标不影响后续空间范围。 */
+/** 空间遍历统一驱动：声明游标提前补货，目标仍按小批装填与终裁交替。 */
 abstract class SpatialScanTraverser implements BudgetedChainTraverser {
     private final TraversalTarget target = new TraversalTarget(false);
 
     protected final void resetTarget() {
-        target.clear();
+        target.reset();
     }
 
     @Override
@@ -20,7 +20,7 @@ abstract class SpatialScanTraverser implements BudgetedChainTraverser {
             TraversalStepResult stopped = TraversalBudget.observeWithTargetLimit(context, control);
             if (stopped != TraversalStepResult.CONTINUE) {
                 if (stopped == TraversalStepResult.COMPLETED) {
-                    target.clear();
+                    target.reset();
                 }
                 return stopped;
             }
@@ -36,7 +36,8 @@ abstract class SpatialScanTraverser implements BudgetedChainTraverser {
         if (target.isEmpty() && context.getCurrentFrontier().isEmpty()) {
             TraversalStepResult result = enqueueNextBatch(context, control);
             if (result != TraversalStepResult.CONTINUE) {
-                boolean canDrain = result == TraversalStepResult.YIELDED && !control.shouldYield()
+                boolean canDrain = (result == TraversalStepResult.YIELDED || result == TraversalStepResult.WAITING)
+                        && !control.shouldYield()
                         && !control.isCancelRequested() && !context.getCurrentFrontier().isEmpty();
                 if (!canDrain) {
                     return result;

@@ -15,6 +15,11 @@ public enum ParallelTaskResult {
     YIELDED,
 
     /**
+     * 等待主线程准备输入；准备进度变化后可在同一窗口恢复。
+     */
+    WAITING,
+
+    /**
      * 任务已经自然完成。
      */
     COMPLETED,

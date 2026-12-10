@@ -18,6 +18,15 @@ import club.heiqi.qz_miner.parallel.ParallelTickControl;
 abstract class PreviewSource implements AutoCloseable {
     abstract void prepare(BooleanSupplier hasBudget);
 
+    long preparationRevision() {
+        return 0L;
+    }
+
+    /** 本地源由注册任务所属 stage 的主线程准备，远端仍沿既有 tick 导入。 */
+    boolean usesStagePreparation() {
+        return false;
+    }
+
     ParallelTaskResult run(ParallelTickControl control) {
         return ParallelTaskResult.COMPLETED;
     }
@@ -60,8 +69,23 @@ abstract class PreviewSource implements AutoCloseable {
         @Override
         void prepare(BooleanSupplier hasBudget) {
             if (!closed && session.isOpen() && isCurrent.getAsBoolean()) {
-                context.getRuleReads().prepare(hasBudget);
+                try {
+                    context.getRuleReads().prepare(hasBudget);
+                } catch (RuntimeException | LinkageError failure) {
+                    session.fail();
+                    throw failure;
+                }
             }
+        }
+
+        @Override
+        long preparationRevision() {
+            return context.getRuleReads().preparationRevision();
+        }
+
+        @Override
+        boolean usesStagePreparation() {
+            return true;
         }
 
         @Override
