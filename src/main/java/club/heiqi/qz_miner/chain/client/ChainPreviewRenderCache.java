@@ -1,5 +1,10 @@
 package club.heiqi.qz_miner.chain.client;
 
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import club.heiqi.qz_miner.Config;
@@ -17,7 +22,7 @@ import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
 import club.heiqi.qz_miner.parallel.ParallelTickTask;
 
-/** 预览会话的消费调度器：按目标游标推进唯一拓扑，以单个待确认事务交接场景。 */
+/** 按目标游标推进唯一拓扑；单个待确认事务之外，以有界候选合并尚未交接的完整变化。 */
 final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
 
     static final long EFFECT_REFRESH_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1L);
@@ -261,11 +266,17 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
 
     private boolean needsBuildLocked() {
         if (!Config.clientEnablePreviewRender || !lifecycleReady || latestChange == null
-                || !latestChange.isActive() || awaiting != null) {
+                || !latestChange.isActive()) {
             return false;
         }
-        return pipeline == null || pipeline.targetSequence < latestChange.getTargetCount()
-            || pipeline.visualRevision < visualState.revision || pipeline.sceneRevision == 0L;
+        return pipeline == null || hasSourceWorkLocked(pipeline)
+            || (awaiting == null && pipeline.candidate != null);
+    }
+
+    private boolean hasSourceWorkLocked(Pipeline owner) {
+        return owner.targetSequence < latestChange.getTargetCount()
+            || owner.visualRevision < visualState.revision
+            || (owner.sceneRevision == 0L && owner.candidate == null);
     }
 
     private void ensureWorker() {
@@ -320,6 +331,11 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
         private TargetBatch batch;
         private int appendCursor;
         private StreamingUpdate update;
+        private Candidate mergingCandidate;
+        private int mergeCursor;
+        private Candidate sealingCandidate;
+        private Iterator<ChainPreviewSceneUpdate.Page> sealingIterator;
+        private List<ChainPreviewSceneUpdate.Page> sealingPages;
         private VisualState frozenVisuals;
         private boolean frozenCpuColors;
 
@@ -342,73 +358,73 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
                 return ParallelTaskResult.TERMINATED;
             }
             try {
-                if (batch == null) {
-                    if (control.shouldYield()) {
-                        return yieldOrTerminate(control);
-                    }
-                    batch = state.readTargets(owner.generation, owner.targetSequence,
-                        owner.targetSequence == 0 ? 1 : TARGETS_PER_UPDATE);
-                    if (batch == null || !batch.isActive()) {
-                        cleanupAfterTermination();
-                        return ParallelTaskResult.TERMINATED;
-                    }
-                    synchronized (taskLock) {
-                        frozenVisuals = visualState;
-                        frozenCpuColors = cpuColorsRequired;
-                    }
-                }
-                while (appendCursor < batch.getRecords().size()) {
-                    if (!valid()) {
-                        cleanupAfterTermination();
-                        return ParallelTaskResult.TERMINATED;
-                    }
-                    if (control.shouldYield()) {
-                        return yieldOrTerminate(control);
-                    }
-                    TargetRecord record = batch.getRecords().get(appendCursor);
-                    owner.topology.append(record.getTarget(), record.getSemanticClass(), record.getSequence());
-                    appendCursor++;
-                }
-                if (update == null) {
-                    ChainPreviewVisualSettings settings = visualSettings;
-                    update = owner.topology.beginUpdate(frozenVisuals.toVisualParameters(settings),
-                        settings.getBarThickness(), frozenCpuColors);
-                }
-                if (!update.advance(new ChainPreviewMeshBuilder.WorkGate() {
+                ChainPreviewMeshBuilder.WorkGate gate = new ChainPreviewMeshBuilder.WorkGate() {
                     @Override
                     public boolean shouldYield() {
                         return control.shouldYield() || !valid();
                     }
-                })) {
-                    return yieldOrTerminate(control);
-                }
-                synchronized (taskLock) {
-                    if (!valid()) {
-                        cleanupAfterTermination();
-                        return ParallelTaskResult.TERMINATED;
+                };
+                while (true) {
+                    if (batch == null && sealingCandidate == null) {
+                        synchronized (taskLock) {
+                            if (!valid()) {
+                                cleanupAfterTermination();
+                                return ParallelTaskResult.TERMINATED;
+                            }
+                            if (awaiting == null && owner.candidate != null) {
+                                // 只在交接槽空闲时封口；不为每个安全量子复制整个候选页表。
+                                sealingCandidate = owner.candidate;
+                                owner.candidate = null;
+                                sealingIterator = sealingCandidate.pages.values().iterator();
+                                sealingPages = new ArrayList<ChainPreviewSceneUpdate.Page>(
+                                    sealingCandidate.pages.size());
+                            } else if (!hasSourceWorkLocked(owner)) {
+                                // deadline 档会等待已注册任务；追平即退出，不能闲置 WAITING。
+                                currentTask = null;
+                                taskSubscription = null;
+                                return ParallelTaskResult.COMPLETED;
+                            }
+                        }
                     }
-                    owner.targetSequence = batch.getToSequence();
-                    owner.visualRevision = frozenVisuals.revision;
-                    long baseRevision = owner.sceneRevision;
-                    owner.sceneRevision++;
-                    pending = new ChainPreviewSceneUpdate(owner.epoch, owner.generation, baseRevision,
-                        owner.sceneRevision, owner.targetSequence, owner.visualRevision, update.getChangedPages(),
-                        update.getVisibleTargetCount(), update.getCulledTargetCount(), owner.targetSequence - 1);
-                    awaiting = pending;
-                    capacityVertices = Math.max(capacityVertices, update.getVertexCount());
-                    capacityIndices = Math.max(capacityIndices, update.getIndexCount());
-                    capacityAuxBytes = Math.max(capacityAuxBytes, update.getAuxByteCount());
-                    capacityEntries = Math.max(capacityEntries, update.getCacheEntryCount());
-                    if (previewDiagnosticsEnabled()) {
-                        MyMod.LOG.info("previewBuild gen={} cursor={} source={} processed={} recomputed={} primitives={} compiledPages={} scenePages={}",
-                            owner.generation, owner.targetSequence, batch.getHighWatermark(),
-                            update.getProcessedTargetCount(), update.getRecomputedTargetCount(),
-                            update.getChangedPrimitiveCount(), update.getCompiledPageCount(), update.getPageCount());
+                    if (gate.shouldYield()) {
+                        return yieldOrTerminate(control);
                     }
-                    currentTask = null;
-                    taskSubscription = null;
+                    if (sealingCandidate != null) {
+                        if (!publishCandidate(gate)) {
+                            return yieldOrTerminate(control);
+                        }
+                        continue;
+                    }
+                    if (batch == null) {
+                        batch = state.readTargets(owner.generation, owner.targetSequence,
+                            owner.targetSequence == 0 ? 1 : TARGETS_PER_UPDATE);
+                        if (batch == null || !batch.isActive()) {
+                            cleanupAfterTermination();
+                            return ParallelTaskResult.TERMINATED;
+                        }
+                        synchronized (taskLock) {
+                            frozenVisuals = visualState;
+                            frozenCpuColors = cpuColorsRequired;
+                        }
+                    }
+                    while (appendCursor < batch.getRecords().size()) {
+                        if (gate.shouldYield()) {
+                            return yieldOrTerminate(control);
+                        }
+                        TargetRecord record = batch.getRecords().get(appendCursor);
+                        owner.topology.append(record.getTarget(), record.getSemanticClass(), record.getSequence());
+                        appendCursor++;
+                    }
+                    if (update == null) {
+                        ChainPreviewVisualSettings settings = visualSettings;
+                        update = owner.topology.beginUpdate(frozenVisuals.toVisualParameters(settings),
+                            settings.getBarThickness(), frozenCpuColors);
+                    }
+                    if (!update.advance(gate) || !mergeUpdate(gate)) {
+                        return yieldOrTerminate(control);
+                    }
+                    // 后续量子继续用本窗口余量；GPU 确认只约束交接，不约束拓扑推进。
                 }
-                return ParallelTaskResult.COMPLETED;
             } catch (ChainPreviewTopology.GenerationDisposedException disposed) {
                 // 只接纳拓扑自身的失效信号；其他运行时违约仍交给 Executor 报错。
                 cleanupAfterTermination();
@@ -421,6 +437,78 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
                 MyMod.LOG.error("[ChainPreview] Scene worker linkage failed", failure);
                 return ParallelTaskResult.TERMINATED;
             }
+        }
+
+        private boolean mergeUpdate(ChainPreviewMeshBuilder.WorkGate gate) {
+            if (mergingCandidate == null) {
+                mergingCandidate = owner.candidate == null ? new Candidate() : owner.candidate;
+            }
+            List<ChainPreviewSceneUpdate.Page> pages = update.getChangedPages();
+            while (mergeCursor < pages.size()) {
+                if (gate.shouldYield()) {
+                    return false;
+                }
+                mergingCandidate.merge(pages.get(mergeCursor));
+                mergeCursor++;
+            }
+            synchronized (taskLock) {
+                if (!valid()) {
+                    return false;
+                }
+                owner.targetSequence = batch.getToSequence();
+                owner.visualRevision = frozenVisuals.revision;
+                mergingCandidate.targetSequence = owner.targetSequence;
+                mergingCandidate.visualRevision = owner.visualRevision;
+                mergingCandidate.visibleTargetCount = update.getVisibleTargetCount();
+                mergingCandidate.culledTargetCount = update.getCulledTargetCount();
+                owner.candidate = mergingCandidate;
+                capacityVertices = Math.max(capacityVertices, update.getVertexCount());
+                capacityIndices = Math.max(capacityIndices, update.getIndexCount());
+                capacityAuxBytes = Math.max(capacityAuxBytes, update.getAuxByteCount());
+                capacityEntries = Math.max(capacityEntries, update.getCacheEntryCount());
+                if (previewDiagnosticsEnabled()) {
+                    MyMod.LOG.info("previewBuild gen={} cursor={} source={} processed={} recomputed={} primitives={} compiledPages={} scenePages={}",
+                        owner.generation, owner.targetSequence, batch.getHighWatermark(),
+                        update.getProcessedTargetCount(), update.getRecomputedTargetCount(),
+                        update.getChangedPrimitiveCount(), update.getCompiledPageCount(), update.getPageCount());
+                }
+            }
+            batch = null;
+            appendCursor = 0;
+            update = null;
+            mergingCandidate = null;
+            mergeCursor = 0;
+            frozenVisuals = null;
+            return true;
+        }
+
+        private boolean publishCandidate(ChainPreviewMeshBuilder.WorkGate gate) {
+            while (sealingIterator.hasNext()) {
+                if (gate.shouldYield()) {
+                    return false;
+                }
+                sealingPages.add(sealingIterator.next());
+            }
+            if (gate.shouldYield()) {
+                return false;
+            }
+            long baseRevision = owner.sceneRevision;
+            ChainPreviewSceneUpdate ready = new ChainPreviewSceneUpdate(owner.epoch, owner.generation, baseRevision,
+                baseRevision + 1L, sealingCandidate.targetSequence, sealingCandidate.visualRevision, sealingPages,
+                sealingCandidate.visibleTargetCount, sealingCandidate.culledTargetCount,
+                sealingCandidate.targetSequence - 1);
+            synchronized (taskLock) {
+                if (!valid()) {
+                    return false;
+                }
+                owner.sceneRevision = ready.getSceneRevision();
+                pending = ready;
+                awaiting = ready;
+            }
+            sealingCandidate = null;
+            sealingIterator = null;
+            sealingPages = null;
+            return true;
         }
 
         private ParallelTaskResult yieldOrTerminate(ParallelTickControl control) {
@@ -453,6 +541,10 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
             }
             batch = null;
             update = null;
+            mergingCandidate = null;
+            sealingCandidate = null;
+            sealingIterator = null;
+            sealingPages = null;
             frozenVisuals = null;
         }
     }
@@ -464,11 +556,32 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
         private int targetSequence;
         private long visualRevision = -1L;
         private long sceneRevision;
+        private Candidate candidate;
 
         private Pipeline(long epoch, int generation, StreamingGeneration topology) {
             this.epoch = epoch;
             this.generation = generation;
             this.topology = topology;
+        }
+    }
+
+    /** 只由当前 worker 归并；同一页最多保留最新网格，空网格保留删除语义。 */
+    private static final class Candidate {
+        private final Map<Integer, ChainPreviewSceneUpdate.Page> pages =
+            new LinkedHashMap<Integer, ChainPreviewSceneUpdate.Page>();
+        private int targetSequence;
+        private long visualRevision;
+        private int visibleTargetCount;
+        private int culledTargetCount;
+
+        private void merge(ChainPreviewSceneUpdate.Page page) {
+            Integer id = Integer.valueOf(page.getId());
+            ChainPreviewSceneUpdate.Page previous = pages.get(id);
+            if (previous != null && previous.isTopologyChanged() && !page.isTopologyChanged()) {
+                // 相对已交接基线，尚未提交的拓扑变化不能被后续颜色刷新抹掉。
+                page = new ChainPreviewSceneUpdate.Page(page.getId(), page.getMesh(), true);
+            }
+            pages.put(id, page);
         }
     }
 

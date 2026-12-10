@@ -5,7 +5,7 @@ import java.util.Queue;
 
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 
-/** 队首目标的可恢复终裁；consumer 正常返回之后才确认，异常不提前推进阶段。 */
+/** 队首目标的可恢复终裁；consumer 接纳后才确认，背压或异常均保留提交阶段。 */
 final class TraversalTarget {
     private final boolean recheckFilter;
     private ChainTarget target;
@@ -173,7 +173,9 @@ final class TraversalTarget {
         if (control.isCancelRequested()) {
             return TraversalStepResult.TERMINATED;
         }
-        consumer.accept(target);
+        if (!consumer.tryAccept(target)) {
+            return PlanningCandidateGate.waitOrTerminate(control);
+        }
         context.incrementConfirmedCount();
         phase = Phase.ACCEPTED;
         return TraversalStepResult.CONTINUE;

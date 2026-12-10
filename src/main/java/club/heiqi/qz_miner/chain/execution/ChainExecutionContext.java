@@ -1,7 +1,7 @@
 package club.heiqi.qz_miner.chain.execution;
 
+import java.util.Queue;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
 
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.chain.planner.RuleReadContext;
@@ -40,7 +40,7 @@ public final class ChainExecutionContext {
     /** 本次连锁代际（经 PlanStarted→PlanCompleted 注入，事件流回填 ExecutionFinished）。 */
     private final int generation;
     /** 待消费的目标队列（与 bridge worker 的 shadowQueue 同一引用）。 */
-    private final ConcurrentLinkedQueue<ChainTarget> targets;
+    private final Queue<ChainTarget> targets;
     /** 会话配置载体；执行桥据 mode/subMode 解析执行器。 */
     private final ChainSession session;
     /** round 级有界规划诊断器；仅持有纯值计数与文本快照。 */
@@ -52,7 +52,7 @@ public final class ChainExecutionContext {
     /** worker 是否确认仍存在第一个无法纳入安全上限的目标。 */
     private volatile boolean planningTargetLimitExceeded;
     /** 主线程已从执行队列消费的目标数。 */
-    private int executionConsumedCount;
+    private volatile int executionConsumedCount;
     /** 主线程实际成功执行的额外目标数。 */
     private int executionSucceededCount;
     /** 主线程因目标局部安全拒绝而跳过的目标数；达到 int 上界后饱和。 */
@@ -64,8 +64,31 @@ public final class ChainExecutionContext {
     private boolean planningCompletionObserved;
     private boolean executionStopPending;
     private volatile RuleReadContext planningReads;
+    /** worker 等待输出腾位时，事实准备不能单独制造恢复机会。 */
+    private volatile boolean planningOutputBlocked;
 
     public void attachPlanningReads(RuleReadContext reads) { planningReads = reads; }
+
+    /** 事实与消费均单调推进；同一 worker 分片开始前读取，避免丢失腾位信号。 */
+    public long planningPreparationRevision() {
+        RuleReadContext reads = planningReads;
+        long factsRevision = reads == null ? 0L : reads.preparationRevision();
+        return factsRevision + executionConsumedCount;
+    }
+
+    /** 仅活跃 worker 发布目标；满窗时保留遍历器的 SUBMIT 阶段。 */
+    public synchronized boolean tryAcceptPlanningTarget(ChainTarget target) {
+        if (planningTerminal != PlanningTerminal.ACTIVE) {
+            return false;
+        }
+        boolean accepted = targets.offer(target);
+        planningOutputBlocked = !accepted;
+        return accepted;
+    }
+
+    public boolean isPlanningOutputBlocked() {
+        return planningOutputBlocked;
+    }
 
     public void preparePlanningReads(java.util.function.BooleanSupplier hasBudget) {
         RuleReadContext reads = planningReads;
@@ -92,7 +115,7 @@ public final class ChainExecutionContext {
      * @param targets    目标队列引用（与 bridge worker 的 shadowQueue 同一引用）
      * @param session    会话配置载体；验证可传 null
      */
-    public ChainExecutionContext(UUID playerUUID, int generation, ConcurrentLinkedQueue<ChainTarget> targets, ChainSession session) {
+    public ChainExecutionContext(UUID playerUUID, int generation, Queue<ChainTarget> targets, ChainSession session) {
         this(playerUUID, club.heiqi.qz_miner.chain.eventbus.ChainEvent.NO_SERVER_ROUND_ID,
                 generation, targets, session);
     }
@@ -107,13 +130,13 @@ public final class ChainExecutionContext {
      * @param session       worker 装配的 shadowSession
      */
     public ChainExecutionContext(UUID playerUUID, long serverRoundId, int generation,
-                                  ConcurrentLinkedQueue<ChainTarget> targets, ChainSession session) {
+                                  Queue<ChainTarget> targets, ChainSession session) {
         this(playerUUID, serverRoundId, generation, targets, session, null);
     }
 
     /** 构造携带 round 级有界诊断器的执行上下文。 */
     public ChainExecutionContext(UUID playerUUID, long serverRoundId, int generation,
-                                 ConcurrentLinkedQueue<ChainTarget> targets, ChainSession session,
+                                 Queue<ChainTarget> targets, ChainSession session,
                                  club.heiqi.qz_miner.chain.planner.ChainPlanningRuntimeFactory.PlanningDiagnostics diagnostics) {
         this.playerUUID = playerUUID;
         this.serverRoundId = serverRoundId;
@@ -197,6 +220,25 @@ public final class ChainExecutionContext {
         return planningTerminal == PlanningTerminal.EXTERNAL_CANCELLED;
     }
 
+    /** @return 执行停止是否已请求；规划完成胜出后也不再消费尾批。 */
+    public synchronized boolean isExecutionStopPending() {
+        return executionStopPending;
+    }
+
+    /** 注册完成后的旧任务失效时只注销订阅，不改变已发布的规划终局。 */
+    public void cancelPlannerSubscriptionOnce() {
+        ParallelTickSubscription cancelNow = null;
+        synchronized (this) {
+            if (planningSubscription != null && !subscriptionCancellationIssued) {
+                subscriptionCancellationIssued = true;
+                cancelNow = planningSubscription;
+            }
+        }
+        if (cancelNow != null) {
+            cancelNow.unregister();
+        }
+    }
+
     /**
      * worker 在同一线性化点发布 PlanCompleted，并在 publication 成功返回后固化完成状态。
      * 仅规划仍为 ACTIVE 时执行一次 publication。
@@ -273,7 +315,7 @@ public final class ChainExecutionContext {
     }
 
     /** @return 目标队列（与 bridge worker 的 shadowQueue 同一引用，主线程 poll 消费） */
-    public ConcurrentLinkedQueue<ChainTarget> getTargets() {
+    public Queue<ChainTarget> getTargets() {
         return targets;
     }
 

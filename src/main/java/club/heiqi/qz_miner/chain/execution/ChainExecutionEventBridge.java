@@ -201,6 +201,54 @@ public class ChainExecutionEventBridge {
                 : MyMod.parallelTickExecutor.currentTimeBudget(ParallelTickStage.SERVER_PRE);
     }
 
+    /** 主线程准备及 worker 发布均先核对完整身份，不让旧上下文影响新轮次。 */
+    public boolean isCurrentPlanningContext(ChainExecutionContext context) {
+        return context != null && registry.get(context.getPlayerUUID(), context.getGeneration(),
+                context.getServerRoundId()) == context;
+    }
+
+    /** 所属 task 不在运行时，沿同一 deadline 交替消费输出和准备下一窗事实。 */
+    public void preparePlanningContext(ChainExecutionContext context, BooleanSupplier hasBudget) {
+        if (!canPreparePlanningContext(context)) {
+            return;
+        }
+        int consumedBefore = context.getExecutionConsumedCount();
+        ChainSession session = context.getSession();
+        boolean atomic = session != null && session.getRequest() != null
+                && session.getRequest().getSubMode() == ChainSubMode.SPECIAL_GT_CABLE_REPLACE;
+        // 事实小窗不等于执行批次；先填满输出或等真实终局，避免每次少量供数就拆批。
+        boolean outputReady = context.isPlanningOutputBlocked() || context.isPlanningComplete();
+        if (!atomic && outputReady && hasBudget.getAsBoolean() && !context.getTargets().isEmpty()) {
+            TickTimeBudget timeBudget = currentServerTimeBudget();
+            if (timeBudget != null && consumeContext(context, timeBudget, hasBudget)) {
+                lastServedPlayerUUID = context.getPlayerUUID();
+            }
+        }
+        if (!canPreparePlanningContext(context)) {
+            return;
+        }
+        if (context.isPlanningOutputBlocked() && consumedBefore == context.getExecutionConsumedCount()) {
+            return;
+        }
+        if (!context.isPlanningComplete()) {
+            context.preparePlanningReads(() -> isCurrentPlanningContext(context)
+                    && !context.isExecutionStopPending()
+                    && !context.isExternalPlanningCancellationRequested() && hasBudget.getAsBoolean());
+        }
+    }
+
+    private boolean canPreparePlanningContext(ChainExecutionContext context) {
+        if (isCurrentPlanningContext(context) && !context.isExecutionStopPending()
+                && !context.isExternalPlanningCancellationRequested()) {
+            return true;
+        }
+        // 已移除或停止的旧 task 仍可能 WAITING；协作注销使其退出并执行原清理钩子。
+        if (context != null) {
+            context.cancelPlannerSubscriptionOnce();
+        }
+        return false;
+    }
+
     /**
      * 主线程解析玩家和模式执行器，再按普通批次或 GT 原子路径消费上下文。
      *
@@ -209,6 +257,15 @@ public class ChainExecutionEventBridge {
      * @return 是否推进 ordinary round-robin cursor
      */
     boolean consumeContext(ChainExecutionContext context, TickTimeBudget timeBudget) {
+        return consumeContext(context, timeBudget, () -> true);
+    }
+
+    private boolean consumeContext(ChainExecutionContext context, TickTimeBudget timeBudget,
+            BooleanSupplier hasBudget) {
+        if (!isCurrentPlanningContext(context) || context.isExecutionStopPending()
+                || context.isExternalPlanningCancellationRequested()) {
+            return false;
+        }
         UUID playerUUID = context.getPlayerUUID();
         int gen = context.getGeneration();
 
@@ -297,13 +354,17 @@ public class ChainExecutionEventBridge {
         }
 
         // ===== 非 GT：与 planning 共享本 server tick 的 soft deadline =====
-        if (timeBudget == null || !timeBudget.hasTimeLeft()) {
+        BooleanSupplier targetBudget = () -> isCurrentPlanningContext(context)
+                && !context.isExecutionStopPending()
+                && !context.isExternalPlanningCancellationRequested() && hasBudget.getAsBoolean()
+                && timeBudget != null && timeBudget.hasTimeLeft();
+        if (!targetBudget.getAsBoolean()) {
             publishDeadlineDeferral(context);
             return shouldAdvanceOrdinaryCursor(false, null, timeBudget);
         }
         if (!usesLocalToolSwap(session)) {
             // INTERACT 与非 GT SPECIAL 直接使用模式执行器，共享 deadline 与消费计数。
-            return consumeNonTakeoverTargets(player, session, actionExecutor, context, timeBudget);
+            return consumeNonTakeoverTargets(player, session, actionExecutor, context, timeBudget, targetBudget);
         }
         final EntityPlayerMP ordinaryPlayer = player;
         final ChainSession ordinarySession = session;
@@ -313,7 +374,7 @@ public class ChainExecutionEventBridge {
                 : localToolSwap.beginOrdinaryBatch(ordinaryPlayer, context.getServerRoundId(), gen, ordinaryTick,
                         ordinarySession.getRequest().getMiningTools() == null ? 0L
                                 : ordinarySession.getRequest().getMiningTools().getAuthorizationId());
-        OrdinaryTickResult tickResult = consumeOrdinaryTargets(context, timeBudget::hasTimeLeft,
+        OrdinaryTickResult tickResult = consumeOrdinaryTargets(context, targetBudget,
                 new OrdinaryTargetGate() {
                     @Override
                     public PrepareResult prepareTarget(ChainTarget target) {
@@ -332,6 +393,13 @@ public class ChainExecutionEventBridge {
                         return ordinaryExecutor.execute(ordinaryPlayer, ordinarySession, target);
                     }
                 });
+        if (!isCurrentPlanningContext(context)) {
+            if (localToolSwap != null && batchToken != null) {
+                localToolSwap.endOrdinaryBatch(batchToken, BatchOutcome.STOPPED, ordinaryTick);
+            }
+            return tickResult.getProcessedTargets() > 0;
+        }
+        tickResult = observePendingStop(context, tickResult);
         finishOrdinaryTickAndStopIfNeeded(context, tickResult, batchToken, ordinaryPlayer, ordinaryTick);
         boolean advanceOrdinaryCursor = shouldAdvanceOrdinaryCursor(false, tickResult, timeBudget);
         if (!advanceOrdinaryCursor) {
@@ -342,8 +410,9 @@ public class ChainExecutionEventBridge {
 
     /** INTERACT 与非 GT SPECIAL 直接在共享 deadline 内消费模式目标。 */
     private boolean consumeNonTakeoverTargets(EntityPlayerMP player, ChainSession session,
-            ChainActionExecutor actionExecutor, ChainExecutionContext context, TickTimeBudget timeBudget) {
-        OrdinaryTickResult tickResult = consumeOrdinaryTargets(context, timeBudget::hasTimeLeft,
+            ChainActionExecutor actionExecutor, ChainExecutionContext context, TickTimeBudget timeBudget,
+            BooleanSupplier targetBudget) {
+        OrdinaryTickResult tickResult = consumeOrdinaryTargets(context, targetBudget,
                 target -> PrepareResult.PROCEED,
                 new OrdinaryTargetExecutor() {
                     @Override
@@ -356,12 +425,26 @@ public class ChainExecutionEventBridge {
                         return actionExecutor.execute(player, session, target);
                     }
                 });
+        if (!isCurrentPlanningContext(context)) {
+            return tickResult.getProcessedTargets() > 0;
+        }
+        tickResult = observePendingStop(context, tickResult);
         finishOrdinaryTickAndStopIfNeeded(context, tickResult);
         boolean advanceOrdinaryCursor = shouldAdvanceOrdinaryCursor(false, tickResult, timeBudget);
         if (!advanceOrdinaryCursor) {
             publishDeadlineDeferral(context);
         }
         return advanceOrdinaryCursor;
+    }
+
+    private static OrdinaryTickResult observePendingStop(ChainExecutionContext context,
+            OrdinaryTickResult tickResult) {
+        if (!context.isExecutionStopPending() || tickResult.isStopped()) {
+            return tickResult;
+        }
+        // 事务内收到停止也先结算本批，再沿原完成/取消线性化点恢复工具并收口。
+        return new OrdinaryTickResult(tickResult.getProcessedTargets(), tickResult.getExecutedTargets(),
+                true, tickResult.getFirstRoundSuccessfulTarget());
     }
 
     private void publishDeadlineDeferral(ChainExecutionContext context) {
@@ -374,9 +457,11 @@ public class ChainExecutionEventBridge {
 
     /** 纯测试/非 local 路径：先发布本 tick 真实推进，再沿既有 STOP 合同收口。 */
     void finishOrdinaryTickAndStopIfNeeded(ChainExecutionContext context, OrdinaryTickResult tickResult) {
-        finishOrdinaryTick(context, tickResult);
         if (tickResult.isStopped()) {
+            finishOrdinaryProgress(context, tickResult);
             stopOrdinaryPlanning(context);
+        } else {
+            finishOrdinaryTick(context, tickResult);
         }
     }
 

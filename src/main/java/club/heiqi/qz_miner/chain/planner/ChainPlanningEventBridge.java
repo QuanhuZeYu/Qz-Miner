@@ -1,7 +1,8 @@
 package club.heiqi.qz_miner.chain.planner;
 
+import java.util.Queue;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 
 import club.heiqi.qz_miner.Config;
@@ -44,6 +45,9 @@ import net.minecraft.entity.player.EntityPlayerMP;
  * 执行桥管理掉落窗口及世界写入，状态机消费结果并维护阶段。</p>
  */
 public class ChainPlanningEventBridge {
+
+    /** 普通路径仅限制在途内存；主线程可在同一 tick 内反复腾位，不限制单 tick 目标数。 */
+    private static final int ORDINARY_TARGET_BUFFER_CAPACITY = 1024;
 
     /** 注入的事件总线，构造期订阅 PlanStarted。 */
     private final ChainEventBus bus;
@@ -180,7 +184,11 @@ public class ChainPlanningEventBridge {
         final BudgetedChainTraverser traverser = runtime.getTraverser();
         final ChainBlockMatcher matcher = runtime.getMatcher();
         // worker 追加确认目标，主线程执行桥消费。
-        final ConcurrentLinkedQueue<ChainTarget> shadowQueue = new ConcurrentLinkedQueue<ChainTarget>();
+        // GT 等待全规划才执行，容量沿冻结 limit 留 N+1 预检空间，不能套普通背压窗。
+        int targetCapacity = subMode == ChainSubMode.SPECIAL_GT_CABLE_REPLACE
+                ? (int) Math.min(Integer.MAX_VALUE, (long) searchContext.getMaxTargets() + 1L)
+                : Math.min(ORDINARY_TARGET_BUFFER_CAPACITY, searchContext.getMaxTargets());
+        final Queue<ChainTarget> shadowQueue = new ArrayBlockingQueue<ChainTarget>(Math.max(1, targetCapacity));
         traverser.seed(searchContext);
 
         // worker 注册前登记并开窗；规划完成与队列耗尽共同决定执行终局。
@@ -201,18 +209,18 @@ public class ChainPlanningEventBridge {
                     new ParallelTickTask() {
                         @Override
                         public void prepare(java.util.function.BooleanSupplier hasBudget) {
-                            context.preparePlanningReads(hasBudget);
+                            executionBridge.preparePlanningContext(context, hasBudget);
                         }
 
                         @Override
                         public long preparationRevision() {
-                            return searchContext.getRuleReads().preparationRevision();
+                            return context.planningPreparationRevision();
                         }
 
                         @Override public ParallelTaskResult run(ParallelTickControl control) {
                             try {
                                 ParallelTaskResult result = runShadowSlice(control, playerUUID, serverRoundId, planningGen, traverser,
-                                        searchContext, matcher, shadowQueue, shadowSession, context, diagnostics);
+                                        searchContext, matcher, context, diagnostics);
                                 if (result == ParallelTaskResult.COMPLETED) context.releasePlanningReads();
                                 return result;
                             } catch (RuntimeException | LinkageError failure) {
@@ -248,17 +256,19 @@ public class ChainPlanningEventBridge {
             BudgetedChainTraverser traverser,
             ChainSearchContext searchContext,
             ChainBlockMatcher matcher,
-            ConcurrentLinkedQueue<ChainTarget> shadowQueue,
-            ChainSession shadowSession,
             ChainExecutionContext context,
             ChainPlanningRuntimeFactory.PlanningDiagnostics diagnostics) {
-        if (context.isExternalPlanningCancellationRequested()) {
+        if (!executionBridge.isCurrentPlanningContext(context)
+                || context.isExecutionStopPending() || context.isExternalPlanningCancellationRequested()) {
             return ParallelTaskResult.TERMINATED;
         }
         if (control.isCancelRequested()) {
             publishWorkerCancellation(context, diagnostics, playerUUID, serverRoundId, planningGen,
                     "shadow-cancel-requested");
             return ParallelTaskResult.TERMINATED;
+        }
+        if (context.isPlanningComplete()) {
+            return context.getTargets().isEmpty() ? ParallelTaskResult.COMPLETED : ParallelTaskResult.WAITING;
         }
 
         // worker 每分片重新解析玩家（玩家可能登出/切维度）
@@ -284,15 +294,28 @@ public class ChainPlanningEventBridge {
                 searchContext,
                 control,
                 target -> !control.isCancelRequested()
+                        && executionBridge.isCurrentPlanningContext(context)
                         && !context.isExternalPlanningCancellationRequested()
                         && matcher.matches((EntityPlayerMP) currentPlayer, target),
-                target -> {
-                    if (!control.isCancelRequested()
-                            && !context.isExternalPlanningCancellationRequested()) {
-                        // 将确认目标交给主线程执行队列。
-                        shadowQueue.add(target);
+                new ChainTargetConsumer() {
+                    @Override
+                    public void accept(ChainTarget target) {
+                        if (!tryAccept(target)) {
+                            throw new IllegalStateException("Planning output cannot accept target");
+                        }
+                    }
+
+                    @Override
+                    public boolean tryAccept(ChainTarget target) {
+                        return !control.isCancelRequested()
+                                && executionBridge.isCurrentPlanningContext(context)
+                                && context.tryAcceptPlanningTarget(target);
                     }
                 });
+        if (!executionBridge.isCurrentPlanningContext(context)
+                || context.isExternalPlanningCancellationRequested()) {
+            return ParallelTaskResult.TERMINATED;
+        }
         if (traversalResult == TraversalStepResult.TERMINATED) {
             publishWorkerCancellation(context, diagnostics, playerUUID, serverRoundId, planningGen,
                     "shadow-traversal-terminated");
@@ -331,7 +354,13 @@ public class ChainPlanningEventBridge {
             if (completed) {
                 diagnostics.logPlanCompleted(confirmedCount);
             }
-            return completed ? ParallelTaskResult.COMPLETED : ParallelTaskResult.TERMINATED;
+            if (!completed) {
+                return ParallelTaskResult.TERMINATED;
+            }
+            // 完成事件保持遍历终局语义；普通尾批仍可在所属 prepare 安全点消费。
+            boolean atomic = searchContext.getSubMode() == ChainSubMode.SPECIAL_GT_CABLE_REPLACE;
+            return !atomic && !context.getTargets().isEmpty()
+                    ? ParallelTaskResult.WAITING : ParallelTaskResult.COMPLETED;
         }
 
         if (control.shouldYield()) {

@@ -105,7 +105,9 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
 
             if (control.shouldYield()) return yieldOrTerminate(control);
             if (control.isCancelRequested()) return TraversalStepResult.TERMINATED;
-            consumer.accept(currentTarget);
+            if (!consumer.tryAccept(currentTarget)) {
+                return PlanningCandidateGate.waitOrTerminate(control);
+            }
             context.incrementConfirmedCount();
             advance();
         }
