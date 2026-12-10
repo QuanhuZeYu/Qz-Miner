@@ -50,6 +50,8 @@ public final class ChainPreviewDrawPlan {
     private final int originZ;
     private final Visuals visuals;
     private final boolean distanceFadeEnabled;
+    /** 全代最大出现序号；负值留给旧单页入口的兼容跨度。 */
+    private final float appearSpan;
     private final int semanticMask;
     private final int vertexCount;
     private final boolean truncated;
@@ -947,7 +949,8 @@ public final class ChainPreviewDrawPlan {
             culledTargetCount,
             rebuilds,
             uploads,
-            true);
+            true,
+            -1.0F);
     }
 
     private ChainPreviewDrawPlan(
@@ -967,7 +970,8 @@ public final class ChainPreviewDrawPlan {
             int culledTargetCount,
             long rebuilds,
             long uploads,
-            boolean distanceFadeEnabled) {
+            boolean distanceFadeEnabled,
+            float appearSpan) {
         this.indexOffset = indexOffset;
         this.indexCount = indexCount;
         this.quadCount = quadCount;
@@ -979,6 +983,7 @@ public final class ChainPreviewDrawPlan {
         this.originZ = originZ;
         this.visuals = visuals;
         this.distanceFadeEnabled = distanceFadeEnabled;
+        this.appearSpan = appearSpan;
         this.semanticMask = semanticMask;
         this.vertexCount = vertexCount;
         this.truncated = truncated;
@@ -1098,7 +1103,8 @@ public final class ChainPreviewDrawPlan {
             normalizedCulledTargets,
             normalizedRebuilds,
             normalizedUploads,
-            distanceFadeEnabled);
+            distanceFadeEnabled,
+            appearSpan);
     }
 
     /** @return 本次绘制索引起点（相对网格） */
@@ -1161,6 +1167,22 @@ public final class ChainPreviewDrawPlan {
         return visuals;
     }
 
+    /** 所有场景页使用同一个出现序号跨度，不从页内 aux 重新推导。 */
+    public ChainPreviewDrawPlan withAppearSpan(float span) {
+        float next = span >= 0.0F && !Float.isInfinite(span) ? span : -1.0F;
+        if (next == appearSpan) {
+            return this;
+        }
+        return new ChainPreviewDrawPlan(
+            indexOffset, indexCount, quadCount, waveEnds, waveVisible, visibleIndexCount,
+            originX, originY, originZ, visuals, semanticMask, vertexCount, truncated,
+            culledTargetCount, rebuilds, uploads, distanceFadeEnabled, next);
+    }
+
+    public float getAppearSpan() {
+        return appearSpan;
+    }
+
     /**
      * 派生：把本计划切成描边壳段 / 主体段（B3.x 真描边）。
      *
@@ -1221,7 +1243,8 @@ public final class ChainPreviewDrawPlan {
             culledTargetCount,
             rebuilds,
             uploads,
-            distanceFade);
+            distanceFade,
+            appearSpan);
     }
 
     /** @return 本计划是否为 OUTLINE 描边壳段（B3.x） */
@@ -1401,6 +1424,7 @@ public final class ChainPreviewDrawPlan {
             && rebuilds == that.rebuilds
             && uploads == that.uploads
             && distanceFadeEnabled == that.distanceFadeEnabled
+            && Float.compare(appearSpan, that.appearSpan) == 0
             && Arrays.equals(waveEnds, that.waveEnds)
             && visuals.equals(that.visuals);
     }
@@ -1418,6 +1442,7 @@ public final class ChainPreviewDrawPlan {
         result = 31 * result + originZ;
         result = 31 * result + visuals.hashCode();
         result = 31 * result + (distanceFadeEnabled ? 1 : 0);
+        result = 31 * result + Float.floatToIntBits(appearSpan);
         result = 31 * result + semanticMask;
         result = 31 * result + vertexCount;
         result = 31 * result + culledTargetCount;
@@ -1438,6 +1463,7 @@ public final class ChainPreviewDrawPlan {
             + ", origin=" + originX + "," + originY + "," + originZ
             + ", " + visuals
             + ", distanceFade=" + distanceFadeEnabled
+            + ", appearSpan=" + appearSpan
             + ", semanticMask=" + semanticMask
             + ", vertices=" + vertexCount
             + ", culledTargets=" + culledTargetCount

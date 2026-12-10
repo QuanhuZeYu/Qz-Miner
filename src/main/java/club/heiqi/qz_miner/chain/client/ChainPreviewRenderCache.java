@@ -1,38 +1,29 @@
 package club.heiqi.qz_miner.chain.client;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import club.heiqi.qz_miner.Config;
 import club.heiqi.qz_miner.MyMod;
-import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.GenerationSession;
-import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.MeshBuildSession;
+import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.StreamingGeneration;
+import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.StreamingUpdate;
 import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.VisualParameters;
 import club.heiqi.qz_miner.chain.client.ChainPreviewState.RenderChange;
-import club.heiqi.qz_miner.chain.client.ChainPreviewState.RenderSnapshot;
+import club.heiqi.qz_miner.chain.client.ChainPreviewState.TargetBatch;
+import club.heiqi.qz_miner.chain.client.ChainPreviewState.TargetRecord;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewScaleCounters;
-import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.config.PreviewLodMode;
-import club.heiqi.qz_miner.config.PreviewRenderBackend;
 import club.heiqi.qz_miner.parallel.ParallelTaskResult;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
 import club.heiqi.qz_miner.parallel.ParallelTickTask;
 
-/**
- * Observer 驱动的 preview CPU render cache。
- *
- * <p>核心状态只发布 O(1) change signal；完整 target snapshot 与条柱构建都在短寿命
- * CLIENT_POST worker 内完成。无 dirty 工作时不会保留 scheduler task。</p>
- */
+/** 预览会话的消费调度器：按目标游标推进唯一拓扑，以单个待确认事务交接场景。 */
 final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
 
     static final long EFFECT_REFRESH_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1L);
-
-    /** signal 刷新策略的稳定配置 id。 */
     static final String SIGNAL_FADE_MODE_ID = "signal";
+    static final String DIAGNOSTICS_PROPERTY = "qz_miner.preview.diagnostics";
+    private static final int TARGETS_PER_UPDATE = 64;
 
     interface TaskScheduler {
         ParallelTickSubscription schedule(ParallelTickTask task);
@@ -42,63 +33,38 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
     private final ChainPreviewState state;
     private final ChainPreviewMeshBuilder meshBuilder;
     private final TaskScheduler scheduler;
-    private final AtomicReference<MeshPublication> pendingPublication =
-        new AtomicReference<MeshPublication>();
-
-    private volatile RenderChange latestChange;
-    private volatile VisualState latestVisualState = new VisualState(0L, 0.0D, 0.0D, 0.0D);
     private volatile ChainPreviewVisualSettings visualSettings = ChainPreviewVisualSettings.fromConfig();
-    private PreviewRenderBackend lastConfiguredBackend;
-    private double latestCameraX;
-    private double latestCameraY;
-    private double latestCameraZ;
-    private volatile BuildKey publishedKey = BuildKey.NONE;
-    private ChainPreviewMesh publishedMesh = ChainPreviewMesh.EMPTY;
-
-    private ChainPreviewState.ObserverSubscription observerSubscription;
+    private RenderChange latestChange;
+    private VisualState visualState = new VisualState(0L, 0.0D, 0.0D, 0.0D);
+    private Pipeline pipeline;
     private BuildTask currentTask;
     private ParallelTickSubscription taskSubscription;
-    private long lastEffectRefreshNanos = Long.MIN_VALUE;
-    private long lastSettingsSampleNanos = Long.MIN_VALUE;
+    private ChainPreviewState.ObserverSubscription observerSubscription;
+    private ChainPreviewSceneUpdate pending;
+    private ChainPreviewSceneUpdate awaiting;
     private long lifecycleEpoch;
     private int fencedGeneration = Integer.MIN_VALUE;
     private boolean lifecycleReady = true;
-    private boolean visualRefreshPending;
-    private boolean observing;
-    /** 只读诊断：最近一次渲染线程交接的规模计数器（未接线时 null → 诊断行打 -1）。 */
-    private volatile ChainPreviewScaleCounters lastScaleCounters;
-
-    /** 构建线程持有的代级增量会话，代或生命周期变化时释放并重建。 */
-    private GenerationSession generationSession;
-    private int generationSessionGeneration = Integer.MIN_VALUE;
-    private long generationSessionLifecycleEpoch = Long.MIN_VALUE;
+    private boolean cpuColorsRequired = true;
+    private long lastSettingsSampleNanos = Long.MIN_VALUE;
+    private long lastEffectRefreshNanos = Long.MIN_VALUE;
+    private volatile int capacityVertices;
+    private volatile int capacityIndices;
+    private volatile int capacityAuxBytes;
+    private volatile int capacityEntries;
 
     static ChainPreviewRenderCache createProduction(ChainPreviewState state) {
-        return new ChainPreviewRenderCache(
-            state,
-            new ChainPreviewMeshBuilder(),
-            new TaskScheduler() {
-                @Override
-                public ParallelTickSubscription schedule(ParallelTickTask task) {
-                    return MyMod.ensureParallelTickExecutor().registerClientPost(
-                        "chain-preview-render-cache",
-                        task);
-                }
-            });
+        return new ChainPreviewRenderCache(state, new ChainPreviewMeshBuilder(), new TaskScheduler() {
+            @Override
+            public ParallelTickSubscription schedule(ParallelTickTask task) {
+                return MyMod.ensureParallelTickExecutor().registerClientPost("chain-preview-scene", task);
+            }
+        });
     }
 
-    ChainPreviewRenderCache(
-            ChainPreviewState state,
-            ChainPreviewMeshBuilder meshBuilder,
-            TaskScheduler scheduler) {
-        if (state == null) {
-            throw new IllegalArgumentException("state");
-        }
-        if (meshBuilder == null) {
-            throw new IllegalArgumentException("meshBuilder");
-        }
-        if (scheduler == null) {
-            throw new IllegalArgumentException("scheduler");
+    ChainPreviewRenderCache(ChainPreviewState state, ChainPreviewMeshBuilder meshBuilder, TaskScheduler scheduler) {
+        if (state == null || meshBuilder == null || scheduler == null) {
+            throw new IllegalArgumentException("preview pipeline");
         }
         this.state = state;
         this.meshBuilder = meshBuilder;
@@ -107,196 +73,39 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
 
     void observeState() {
         synchronized (taskLock) {
-            if (observing) {
+            if (observerSubscription != null) {
                 return;
             }
-            observing = true;
+            observerSubscription = state.observe(this);
         }
-        observerSubscription = state.observe(this);
     }
 
     @Override
     public void onPreviewChanged(RenderChange change) {
-        if (change == null) {
-            return;
-        }
-
-        boolean schedule = false;
+        ParallelTickSubscription retired = null;
         synchronized (taskLock) {
-            if (latestChange != null && change.getRevision() <= latestChange.getRevision()) {
+            if (change == null || latestChange != null && (change.getRevision() < latestChange.getRevision()
+                    || change.getRevision() == latestChange.getRevision()
+                    && change.getFinalSequence() == latestChange.getFinalSequence())) {
                 return;
             }
-            boolean generationChanged = latestChange == null
-                || latestChange.getGeneration() != change.getGeneration();
+            boolean changedGeneration = latestChange == null || latestChange.getGeneration() != change.getGeneration();
             latestChange = change;
-            if (change.isActive()) {
-                if (!lifecycleReady && change.getGeneration() == fencedGeneration) {
-                    return;
-                }
+            if (changedGeneration || !change.isActive()) {
+                retired = abandonPipelineLocked();
+            }
+            if (change.isActive() && change.getGeneration() != fencedGeneration) {
                 lifecycleReady = true;
-                if (generationChanged) {
-                    BuildKey publicationKey = new BuildKey(
-                        lifecycleEpoch,
-                        change.getGeneration(),
-                        change.getRevision(),
-                        latestVisualState.revision);
-                    publishedKey = new BuildKey(
-                        lifecycleEpoch,
-                        change.getGeneration(),
-                        -1L,
-                        latestVisualState.revision);
-                    publishedMesh = ChainPreviewMesh.EMPTY;
-                    pendingPublication.set(new MeshPublication(publicationKey, ChainPreviewMesh.EMPTY));
-                    // 换代清空 LOD 滞回记忆，使新代从当前相机条件开始判定。
-                    meshBuilder.resetLodHysteresis();
-                }
-                schedule = true;
-            } else {
-                visualRefreshPending = false;
-                disposeGenerationSessionLocked();
-                BuildKey emptyKey = new BuildKey(
-                    lifecycleEpoch,
-                    change.getGeneration(),
-                    change.getRevision(),
-                    latestVisualState.revision);
-                publishedKey = emptyKey;
-                publishedMesh = ChainPreviewMesh.EMPTY;
-                pendingPublication.set(new MeshPublication(emptyKey, ChainPreviewMesh.EMPTY));
             }
         }
-        if (schedule) {
-            ensureWorker();
+        if (retired != null) {
+            retired.unregister();
         }
+        ensureWorker();
     }
 
-    /**
-     * 渲染帧仅记录相机标量并判定视觉失效，目标快照由构建 worker 读取。
-     * timer 按固定窗口刷新，signal 按位移或到期刷新；视觉设置独立定时采样。
-     * recolor 生成新颜色数组，供渲染线程安全消费已发布的不可变 mesh。
-     */
-    void refreshForCamera(double cameraX, double cameraY, double cameraZ, long nowNanos) {
-        boolean schedule = false;
-        synchronized (taskLock) {
-            // 每帧更新相机标量，提升视觉修订时再冻结 VisualParameters。
-            latestCameraX = cameraX;
-            latestCameraY = cameraY;
-            latestCameraZ = cameraZ;
-            // 每帧比较后端枚举，变化时立即重建并发布不可变视觉快照。
-            PreviewRenderBackend configuredBackend = Config.clientPreviewRenderBackend;
-            if (configuredBackend != lastConfiguredBackend) {
-                lastConfiguredBackend = configuredBackend;
-                visualSettings = ChainPreviewVisualSettings.fromConfig();
-                ChainPreviewVisualSettings.publish(visualSettings);
-            }
-            // 视觉设置独立定时采样，signal 的高频视觉修订复用同一设置快照。
-            if (lastSettingsSampleNanos == Long.MIN_VALUE
-                    || nowNanos - lastSettingsSampleNanos >= EFFECT_REFRESH_INTERVAL_NANOS) {
-                lastSettingsSampleNanos = nowNanos;
-                visualSettings = ChainPreviewVisualSettings.fromConfig();
-                ChainPreviewVisualSettings.publish(visualSettings);
-            }
-
-            ChainPreviewVisualSettings sampled = visualSettings;
-            boolean refreshDue;
-            if (SIGNAL_FADE_MODE_ID.equals(sampled.getFadeModeId())) {
-                refreshDue = lastEffectRefreshNanos == Long.MIN_VALUE
-                    || ChainPreviewRefreshPolicy.isSignalRefreshDue(
-                        cameraDisplacementLocked(cameraX, cameraY, cameraZ),
-                        sampled.getFadeRefreshDistance(),
-                        (nowNanos - lastEffectRefreshNanos) / 1000000L,
-                        sampled.getFadeFallbackMs());
-            } else {
-                // timer 与 gpu 配置使用固定窗口调度 CPU 视觉修订，shader 的距离效果另按帧消费。
-                refreshDue = lastEffectRefreshNanos == Long.MIN_VALUE
-                    || nowNanos - lastEffectRefreshNanos >= EFFECT_REFRESH_INTERVAL_NANOS;
-            }
-            if (refreshDue) {
-                lastEffectRefreshNanos = nowNanos;
-                if (currentTask != null || pendingPublication.get() != null) {
-                    visualRefreshPending = true;
-                } else {
-                    promoteVisualRefreshLocked();
-                    schedule = lifecycleReady && latestChange != null && latestChange.isActive();
-                }
-            }
-        }
-        if (schedule) {
-            ensureWorker();
-        }
-    }
-
-    /**
-     * 取与目标快照迭代顺序一致的类别载体。
-     *
-     * <p>索引 i 对应 {@code snapshot.getTargets()} 的第 i 个目标。
-     * 长度不一致时告警并返回 null，由 Builder 将全部类别按 UNDEFINED 处理。</p>
-     *
-     * @param snapshot 本次构建的状态快照
-     * @return 类别数组，或 null 表示降级为全部 UNDEFINED
-     */
-    private static int[] semanticClassesFor(RenderSnapshot snapshot) {
-        int[] semanticClasses = snapshot.getSemanticClasses();
-        if (semanticClasses.length != snapshot.getTargetCount()) {
-            MyMod.LOG.warn(
-                "[ChainPreview] Semantic class carrier mismatch: classes={} targets={};"
-                    + " falling back to UNDEFINED",
-                semanticClasses.length,
-                snapshot.getTargetCount());
-            return null;
-        }
-        return semanticClasses;
-    }
-
-    /** 诊断开关的系统属性名（默认关闭；每次成功发布读一次，便于运行中开启，不新增用户可见配置键）。 */
-    static final String DIAGNOSTICS_PROPERTY = "qz_miner.preview.diagnostics";
-
-    /** @return 诊断开关是否打开（{@code -Dqz_miner.preview.diagnostics=true}） */
-    static boolean previewDiagnosticsEnabled() {
-        return Boolean.getBoolean(DIAGNOSTICS_PROPERTY);
-    }
-
-    /**
-     * 诊断行格式（headless 契约；纯格式化，无副作用）。
-     *
-     * <p>分流用途：{@code matched} 远大于 {@code uniquePositions} ⇒ 上游把同一坐标重复投喂，
-     * 几何合法地只有一根；两值相等而 {@code meshBlockCount} 偏小 ⇒ 问题在装配/绘制侧。</p>
-     */
-    static String formatPreviewDiagnostics(long generation, long revision, int matched, int stateTargetCount,
-            int uniquePositions, int meshBlockCount, int meshIndexCount, long uploads, long rebuilds) {
-        return "previewDiag gen=" + generation
-            + " rev=" + revision
-            + " matched=" + matched
-            + " stateTargetCount=" + stateTargetCount
-            + " uniquePositions=" + uniquePositions
-            + " meshBlockCount=" + meshBlockCount
-            + " meshIndexCount=" + meshIndexCount
-            + " uploads=" + uploads
-            + " rebuilds=" + rebuilds;
-    }
-
-    /** 输出一行诊断（只在开关打开时由构建线程调用；全部读数走既有只读访问器）。 */
-    private void logPreviewDiagnostics(long generation, long revision, int stateTargetCount,
-            int meshBlockCount, int meshIndexCount) {
-        ChainPreviewScaleCounters counters = lastScaleCounters;
-        MyMod.LOG.info(formatPreviewDiagnostics(
-            generation,
-            revision,
-            state.getMatchedCount(),
-            stateTargetCount,
-            state.getUniqueTargetCount(),
-            meshBlockCount,
-            meshIndexCount,
-            counters == null ? -1L : counters.getUploads(),
-            counters == null ? -1L : counters.getRebuilds()));
-    }
-
-    /** @return 相对上次提升视觉 revision 的相机位移（格）；由 taskLock 保护 */
-    private double cameraDisplacementLocked(double cameraX, double cameraY, double cameraZ) {
-        VisualState snapshot = latestVisualState;
-        double dx = cameraX - snapshot.cameraX;
-        double dy = cameraY - snapshot.cameraY;
-        double dz = cameraZ - snapshot.cameraZ;
-        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+    ChainPreviewVisualSettings getVisualSettings() {
+        return visualSettings;
     }
 
     boolean isPreviewActive() {
@@ -305,505 +114,373 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
         }
     }
 
-    /** @return 当前视觉参数快照（volatile 读、零分配、非 null），供 renderer 每帧读取 */
-    public ChainPreviewVisualSettings getVisualSettings() {
-        return visualSettings;
-    }
-
-    /**
-     * 渲染线程将构建会话已采样的容量峰值交接到计数器。
-     *
-     * <p>会话在构建线程采样峰值（volatile 读交接），本方法只做一次最大值合并：不重置会话峰值、
-     * 不改动既有计数、不触碰 GL；无会话 / counters 为 null 时无操作。</p>
-     *
-     * @param counters 目标规模计数器，可为 null
-     */
-    public void publishCapacityInto(ChainPreviewScaleCounters counters) {
-        if (counters == null) {
-            return;
-        }
-        // 只读诊断出口需要 uploads/rebuilds；本方法本就由渲染线程每次 applyPublication 调用一次。
-        lastScaleCounters = counters;
-        GenerationSession session;
+    int getGeneration() {
         synchronized (taskLock) {
-            session = generationSession;
-        }
-        if (session != null) {
-            session.publishCapacityInto(counters);
+            return latestChange == null ? -1 : latestChange.getGeneration();
         }
     }
 
-    MeshPublication pollPublication() {
-        MeshPublication publication;
-        MeshPublication accepted = null;
-        boolean schedule = false;
+    long getLifecycleEpoch() {
         synchronized (taskLock) {
-            publication = pendingPublication.getAndSet(null);
-            if (publication == null) {
-                return null;
-            }
-            boolean currentLifecycle = publication.key.lifecycleEpoch == lifecycleEpoch;
-            boolean currentGeneration = publication.key.generation < 0
-                || latestChange == null
-                || publication.key.generation == latestChange.getGeneration();
-            boolean currentVisual = publication.mesh.isEmpty()
-                || publication.key.visualRevision == latestVisualState.revision;
-            if (currentLifecycle && currentGeneration && currentVisual) {
-                accepted = publication;
-            }
-            if (accepted != null && visualRefreshPending) {
-                promoteVisualRefreshLocked();
-            }
-            schedule = currentTask == null && needsBuildLocked();
+            return lifecycleEpoch;
         }
-        if (schedule) {
-            ensureWorker();
-        }
-        return accepted;
     }
 
-    /** lifecycle 主线程入口：丢弃 CPU publication，并协作取消当前短寿命 worker。 */
+    void setCpuColorsRequired(boolean required) {
+        synchronized (taskLock) {
+            if (cpuColorsRequired == required) {
+                return;
+            }
+            cpuColorsRequired = required;
+            if (required) {
+                visualState = visualState.next(visualState.cameraX, visualState.cameraY, visualState.cameraZ);
+            }
+        }
+        ensureWorker();
+    }
+
+    /** 相机和样式只改变其实际依赖；shader 的纯 uniform 变化不创建 CPU 着色修订。 */
+    void refreshForCamera(double x, double y, double z, long nowNanos) {
+        synchronized (taskLock) {
+            ChainPreviewVisualSettings previous = visualSettings;
+            if (lastSettingsSampleNanos == Long.MIN_VALUE
+                    || nowNanos - lastSettingsSampleNanos >= EFFECT_REFRESH_INTERVAL_NANOS
+                    || Config.clientPreviewRenderBackend != null
+                    && !Config.clientPreviewRenderBackend.id().equals(previous.getRenderBackendId())) {
+                lastSettingsSampleNanos = nowNanos;
+                ChainPreviewVisualSettings sampled = ChainPreviewVisualSettings.fromConfig();
+                if (!sampled.equals(previous)) {
+                    visualSettings = sampled;
+                    ChainPreviewVisualSettings.publish(sampled);
+                }
+            }
+            ChainPreviewVisualSettings sampled = visualSettings;
+            boolean geometrySettingsChanged = previous.getBarThickness() != sampled.getBarThickness()
+                || !previous.getLodId().equals(sampled.getLodId())
+                || previous.getLodMinAlpha() != sampled.getLodMinAlpha();
+            boolean lod = PreviewLodMode.AUTO.id().equals(sampled.getLodId());
+            boolean cpuVisuals = cpuColorsRequired || lod;
+            double dx = x - visualState.cameraX;
+            double dy = y - visualState.cameraY;
+            double dz = z - visualState.cameraZ;
+            boolean refreshDue;
+            if (SIGNAL_FADE_MODE_ID.equals(sampled.getFadeModeId())) {
+                refreshDue = lastEffectRefreshNanos == Long.MIN_VALUE
+                    || ChainPreviewRefreshPolicy.isSignalRefreshDue(Math.sqrt(dx * dx + dy * dy + dz * dz),
+                        sampled.getFadeRefreshDistance(), (nowNanos - lastEffectRefreshNanos) / 1000000L,
+                        sampled.getFadeFallbackMs());
+            } else {
+                refreshDue = lastEffectRefreshNanos == Long.MIN_VALUE
+                    || nowNanos - lastEffectRefreshNanos >= EFFECT_REFRESH_INTERVAL_NANOS;
+            }
+            if (geometrySettingsChanged || cpuVisuals && (!sampled.equals(previous) || refreshDue)) {
+                visualState = visualState.next(x, y, z);
+                lastEffectRefreshNanos = nowNanos;
+            } else if (!cpuVisuals) {
+                visualState = new VisualState(visualState.revision, x, y, z);
+            }
+        }
+        ensureWorker();
+    }
+
+    ChainPreviewSceneUpdate pollSceneUpdate() {
+        synchronized (taskLock) {
+            ChainPreviewSceneUpdate result = pending;
+            pending = null;
+            return result;
+        }
+    }
+
+    /** 确认只推进匹配事务；旧场景的迟到确认不释放新场景的背压。 */
+    void acknowledgeScene(long epoch, int generation, long revision) {
+        ChainPreviewSceneUpdate committed;
+        synchronized (taskLock) {
+            committed = awaiting;
+            if (committed == null || epoch != lifecycleEpoch || epoch != committed.getLifecycleEpoch()
+                    || generation != committed.getGeneration() || revision != committed.getSceneRevision()) {
+                return;
+            }
+            awaiting = null;
+        }
+        state.recordSceneSubmitted(generation, committed.getTargetSequence(), committed.getVisibleTargetCount());
+        if (previewDiagnosticsEnabled()) {
+            MyMod.LOG.info("previewScene gen={} seq={} revision={} pages={} visible={} final={}",
+                generation, committed.getTargetSequence(), revision, committed.getPages().size(),
+                committed.getVisibleTargetCount(), state.getFinalSequence());
+        }
+        ensureWorker();
+    }
+
+    /** 资源或后端失效后，从保留事实重放；不重新读取世界，也不携带整代网格快照。 */
+    void requestSceneReplay() {
+        ParallelTickSubscription retired;
+        int generation;
+        synchronized (taskLock) {
+            lifecycleEpoch++;
+            retired = abandonPipelineLocked();
+            generation = latestChange == null ? -1 : latestChange.getGeneration();
+        }
+        if (retired != null) {
+            retired.unregister();
+        }
+        state.resetSceneSubmitted(generation);
+        ensureWorker();
+    }
+
     void resetForLifecycle() {
-        ParallelTickSubscription subscription;
-        BuildKey emptyKey;
+        ParallelTickSubscription retired;
         synchronized (taskLock) {
             lifecycleReady = false;
             lifecycleEpoch++;
-            lastEffectRefreshNanos = Long.MIN_VALUE;
+            fencedGeneration = latestChange == null ? Integer.MIN_VALUE : latestChange.getGeneration();
+            retired = abandonPipelineLocked();
             lastSettingsSampleNanos = Long.MIN_VALUE;
-            visualRefreshPending = false;
-            RenderChange change = latestChange;
-            fencedGeneration = change == null ? Integer.MIN_VALUE : change.getGeneration();
-            emptyKey = change == null
-                ? new BuildKey(lifecycleEpoch, -1, -1L, latestVisualState.revision)
-                : new BuildKey(
-                    lifecycleEpoch,
-                    change.getGeneration(),
-                    change.getRevision(),
-                    latestVisualState.revision);
-            publishedKey = emptyKey;
-            publishedMesh = ChainPreviewMesh.EMPTY;
-            pendingPublication.set(new MeshPublication(emptyKey, ChainPreviewMesh.EMPTY));
-            // 生命周期或世界切换同时清空 LOD 滞回记忆。
-            meshBuilder.resetLodHysteresis();
-            disposeGenerationSessionLocked();
-            subscription = taskSubscription;
-            currentTask = null;
-            taskSubscription = null;
+            lastEffectRefreshNanos = Long.MIN_VALUE;
+            capacityVertices = 0;
+            capacityIndices = 0;
+            capacityAuxBytes = 0;
+            capacityEntries = 0;
         }
-        if (subscription != null) {
-            subscription.unregister();
+        if (retired != null) {
+            retired.unregister();
         }
+    }
+
+    private ParallelTickSubscription abandonPipelineLocked() {
+        if (pipeline != null) {
+            pipeline.topology.dispose();
+        }
+        pipeline = null;
+        pending = null;
+        awaiting = null;
+        ParallelTickSubscription retired = taskSubscription;
+        taskSubscription = null;
+        currentTask = null;
+        return retired;
+    }
+
+    private boolean needsBuildLocked() {
+        if (!Config.clientEnablePreviewRender || !lifecycleReady || latestChange == null
+                || !latestChange.isActive() || awaiting != null) {
+            return false;
+        }
+        return pipeline == null || pipeline.targetSequence < latestChange.getTargetCount()
+            || pipeline.visualRevision < visualState.revision || pipeline.sceneRevision == 0L;
     }
 
     private void ensureWorker() {
         BuildTask task;
         synchronized (taskLock) {
-            if (!lifecycleReady || latestChange == null || !latestChange.isActive()) {
-                return;
-            }
             if (currentTask != null || !needsBuildLocked()) {
                 return;
             }
-            task = new BuildTask(lifecycleEpoch);
+            if (pipeline == null) {
+                pipeline = new Pipeline(lifecycleEpoch, latestChange.getGeneration(), meshBuilder.beginStreamingGeneration());
+            }
+            task = new BuildTask(pipeline);
             currentTask = task;
         }
-
-        ParallelTickSubscription createdSubscription;
+        ParallelTickSubscription created;
         try {
-            createdSubscription = scheduler.schedule(task);
+            created = scheduler.schedule(task);
         } catch (RuntimeException failure) {
             synchronized (taskLock) {
                 if (currentTask == task) {
                     currentTask = null;
-                    taskSubscription = null;
                 }
             }
-            MyMod.LOG.warn("[ChainPreview] Render cache worker registration failed", failure);
+            MyMod.LOG.warn("[ChainPreview] Scene worker registration failed", failure);
             return;
         }
-
-        boolean keepSubscription;
+        boolean keep;
         synchronized (taskLock) {
-            keepSubscription = currentTask == task
-                && lifecycleReady
-                && lifecycleEpoch == task.ownerEpoch;
-            if (keepSubscription) {
-                taskSubscription = createdSubscription;
+            keep = currentTask == task && pipeline == task.owner;
+            if (keep) {
+                taskSubscription = created;
             }
         }
-        if (!keepSubscription) {
-            createdSubscription.unregister();
+        if (!keep) {
+            created.unregister();
         }
     }
 
-    private boolean needsBuildLocked() {
-        if (!lifecycleReady || latestChange == null || !latestChange.isActive()) {
-            return false;
-        }
-        return publishedKey.lifecycleEpoch != lifecycleEpoch
-            || publishedKey.generation != latestChange.getGeneration()
-            || publishedKey.stateRevision < latestChange.getRevision()
-            || publishedKey.visualRevision < latestVisualState.revision;
-    }
-
-    private void taskFinished(BuildTask task, boolean allowReschedule) {
-        boolean reschedule = false;
-        synchronized (taskLock) {
-            if (currentTask != task) {
-                return;
-            }
-            currentTask = null;
-            taskSubscription = null;
-            if (visualRefreshPending && pendingPublication.get() == null) {
-                promoteVisualRefreshLocked();
-            }
-            reschedule = allowReschedule && needsBuildLocked();
-        }
-        if (reschedule) {
-            ensureWorker();
+    void publishCapacityInto(ChainPreviewScaleCounters counters) {
+        if (counters != null) {
+            counters.recordCapacity(capacityVertices, capacityIndices, capacityAuxBytes, capacityEntries);
         }
     }
 
-    private void promoteVisualRefreshLocked() {
-        latestVisualState = new VisualState(
-            latestVisualState.revision + 1L,
-            latestCameraX,
-            latestCameraY,
-            latestCameraZ);
-        visualRefreshPending = false;
-    }
-
-    /**
-     * 按代复用或新建构建线程的增量装配会话。
-     *
-     * <p>代内复用同一会话（保留增量缓存与 LOD 滞回）；世代变化 / lifecycle 变化时 dispose 旧会话
-     * 并新建（等效一次全量重建）。会话切换只发生在构建线程；dispose 仅置 volatile 位，
-     * 由构建线程下次 extend 入口消费。</p>
-     */
-    private MeshBuildSession generationExtendSession(
-            RenderSnapshot snapshot,
-            VisualState visuals,
-            ChainPreviewVisualSettings settingsSnapshot) {
-        GenerationSession session;
-        synchronized (taskLock) {
-            int generation = snapshot.getGeneration();
-            if (generationSession == null
-                    || generationSessionGeneration != generation
-                    || generationSessionLifecycleEpoch != lifecycleEpoch) {
-                disposeGenerationSessionLocked();
-                generationSession = meshBuilder.beginGeneration();
-                generationSessionGeneration = generation;
-                generationSessionLifecycleEpoch = lifecycleEpoch;
-            }
-            session = generationSession;
-        }
-        List<ChainTarget> targets = new ArrayList<ChainTarget>(snapshot.getTargetCount());
-        for (ChainTarget target : snapshot.getTargets()) {
-            targets.add(target);
-        }
-        // 可分片、可续跑：安全点与既有 BuildSession.advance 一致；再次 beginRevision 取代旧会话。
-        return session.beginRevision(
-            targets,
-            semanticClassesFor(snapshot),
-            visuals.toVisualParameters(settingsSnapshot),
-            settingsSnapshot.getBarThickness());
-    }
-
-    /** 释放当前代会话（持 taskLock 调用；dispose 只置位，构建线程下次 extend 消费）。 */
-    private void disposeGenerationSessionLocked() {
-        if (generationSession != null) {
-            generationSession.dispose();
-            generationSession = null;
-            generationSessionGeneration = Integer.MIN_VALUE;
-            generationSessionLifecycleEpoch = Long.MIN_VALUE;
-        }
+    static boolean previewDiagnosticsEnabled() {
+        return Boolean.getBoolean(DIAGNOSTICS_PROPERTY);
     }
 
     private final class BuildTask implements ParallelTickTask {
 
-        private final long ownerEpoch;
-        private MeshBuildSession session;
-        private BuildKey sessionKey;
-        /** 本次装配快照的目标读取数（含重复坐标；诊断用，不参与任何行为判定）。 */
-        private int sessionTargetCount;
-        private boolean finished;
+        private final Pipeline owner;
+        private TargetBatch batch;
+        private int appendCursor;
+        private StreamingUpdate update;
+        private VisualState frozenVisuals;
+        private boolean frozenCpuColors;
 
-        private BuildTask(long ownerEpoch) {
-            this.ownerEpoch = ownerEpoch;
+        private BuildTask(Pipeline owner) {
+            this.owner = owner;
+        }
+
+        private boolean valid() {
+            synchronized (taskLock) {
+                return currentTask == this && pipeline == owner && lifecycleReady && Config.clientEnablePreviewRender
+                    && owner.epoch == lifecycleEpoch && latestChange != null && latestChange.isActive()
+                    && owner.generation == latestChange.getGeneration();
+            }
         }
 
         @Override
         public ParallelTaskResult run(final ParallelTickControl control) {
+            if (control.isCancelRequested() || !valid()) {
+                cleanupAfterTermination();
+                return ParallelTaskResult.TERMINATED;
+            }
             try {
-                return runSlice(control);
-            } catch (RuntimeException failure) {
-                finish(false);
-                throw failure;
-            } catch (LinkageError failure) {
-                finish(false);
-                MyMod.LOG.error("[ChainPreview] Render cache worker linkage failed", failure);
-                return ParallelTaskResult.TERMINATED;
-            }
-        }
-
-        private ParallelTaskResult runSlice(final ParallelTickControl control) {
-            if (control.isCancelRequested()) {
-                finish(false);
-                return ParallelTaskResult.TERMINATED;
-            }
-
-            while (true) {
-                ParallelTaskResult preparation = prepareRevision(control);
-                if (preparation != ParallelTaskResult.CONTINUE) {
-                    return preparation;
+                if (batch == null) {
+                    if (control.shouldYield()) {
+                        return ParallelTaskResult.YIELDED;
+                    }
+                    batch = state.readTargets(owner.generation, owner.targetSequence,
+                        owner.targetSequence == 0 ? 1 : TARGETS_PER_UPDATE);
+                    if (batch == null || !batch.isActive()) {
+                        cleanupAfterTermination();
+                        return ParallelTaskResult.TERMINATED;
+                    }
+                    synchronized (taskLock) {
+                        frozenVisuals = visualState;
+                        frozenCpuColors = cpuColorsRequired;
+                    }
                 }
-                if (session == null) {
-                    // 空拓扑只追平视觉版本；重新核对最新状态，不消耗一次装配预算。
-                    continue;
+                while (appendCursor < batch.getRecords().size()) {
+                    if (!valid()) {
+                        cleanupAfterTermination();
+                        return ParallelTaskResult.TERMINATED;
+                    }
+                    if (control.shouldYield()) {
+                        return ParallelTaskResult.YIELDED;
+                    }
+                    TargetRecord record = batch.getRecords().get(appendCursor);
+                    owner.topology.append(record.getTarget(), record.getSemanticClass(), record.getSequence());
+                    appendCursor++;
                 }
-                boolean complete = session.advance(new ChainPreviewMeshBuilder.WorkGate() {
+                if (update == null) {
+                    ChainPreviewVisualSettings settings = visualSettings;
+                    update = owner.topology.beginUpdate(frozenVisuals.toVisualParameters(settings),
+                        settings.getBarThickness(), frozenCpuColors);
+                }
+                if (!update.advance(new ChainPreviewMeshBuilder.WorkGate() {
                     @Override
                     public boolean shouldYield() {
-                        return control.shouldYield();
+                        return control.shouldYield() || !valid();
                     }
-                });
-                if (!complete) {
+                })) {
                     return ParallelTaskResult.YIELDED;
                 }
-                publishCompletedRevision();
-                if (control.shouldYield()) {
-                    return ParallelTaskResult.YIELDED;
-                }
-            }
-        }
-
-        /** 每轮先核对 worker 所属代，再恢复现有修订或冻结新修订；同代追加不丢弃已做的工作。 */
-        private ParallelTaskResult prepareRevision(ParallelTickControl control) {
-            RenderChange desiredChange;
-            synchronized (taskLock) {
-                if (currentTask != this || lifecycleEpoch != ownerEpoch) {
-                    finish(false);
-                    return ParallelTaskResult.TERMINATED;
-                }
-                desiredChange = latestChange;
-            }
-            if (desiredChange == null || !desiredChange.isActive()) {
-                finish(true);
-                return ParallelTaskResult.COMPLETED;
-            }
-            if (sessionKey != null && sessionKey.generation != desiredChange.getGeneration()) {
-                session = null;
-                sessionKey = null;
-            }
-            if (session != null) {
-                return ParallelTaskResult.CONTINUE;
-            }
-            if (!needsBuild()) {
-                finish(true);
-                return ParallelTaskResult.COMPLETED;
-            }
-            if (control.shouldYield()) {
-                return ParallelTaskResult.YIELDED;
-            }
-
-            VisualState visuals = latestVisualState;
-            ChainPreviewVisualSettings settingsSnapshot = visualSettings;
-            if (reusePublishedTopology(visuals, settingsSnapshot)) {
-                return ParallelTaskResult.CONTINUE;
-            }
-            RenderSnapshot snapshot = state.captureRenderSnapshot();
-            if (!snapshot.isActive()) {
-                finish(true);
-                return ParallelTaskResult.COMPLETED;
-            }
-            sessionKey = new BuildKey(
-                ownerEpoch,
-                snapshot.getGeneration(),
-                snapshot.getRevision(),
-                visuals.revision);
-            sessionTargetCount = snapshot.getTargetCount();
-            // 代内 extend 复用 GenerationSession 累积缓存并增量装配。
-            session = generationExtendSession(snapshot, visuals, settingsSnapshot);
-            return ParallelTaskResult.CONTINUE;
-        }
-
-        /** 相同拓扑可只更新空网格的版本或创建着色修订，无需重读目标快照。 */
-        private boolean reusePublishedTopology(
-                VisualState visuals, ChainPreviewVisualSettings settingsSnapshot) {
-            synchronized (taskLock) {
-                RenderChange currentChange = latestChange;
-                boolean sameTopology = currentTask == this
-                    && lifecycleEpoch == ownerEpoch
-                    && currentChange != null
-                    && currentChange.isActive()
-                    && publishedKey.lifecycleEpoch == ownerEpoch
-                    && publishedKey.generation == currentChange.getGeneration()
-                    && publishedKey.stateRevision == currentChange.getRevision();
-                if (!sameTopology) {
-                    return false;
-                }
-                if (publishedMesh.isEmpty()) {
-                    publishedKey = new BuildKey(
-                        ownerEpoch,
-                        currentChange.getGeneration(),
-                        currentChange.getRevision(),
-                        visuals.revision);
-                    return true;
-                }
-                if (!publishedMesh.isRecolorable()) {
-                    return false;
-                }
-                sessionKey = new BuildKey(
-                    ownerEpoch,
-                    currentChange.getGeneration(),
-                    currentChange.getRevision(),
-                    visuals.revision);
-                session = meshBuilder.beginRecolor(
-                    publishedMesh, visuals.toVisualParameters(settingsSnapshot));
-                sessionTargetCount = publishedMesh.getBlockCount();
-                return true;
-            }
-        }
-
-        /** 同代旧修订可成为后续 CPU 基线；仅视觉版本仍匹配时交接不可变网格，上传仍由渲染线程负责。 */
-        private void publishCompletedRevision() {
-            BuildKey completedKey = sessionKey;
-            int completedTargetCount = sessionTargetCount;
-            ChainPreviewMesh diagnosticMesh = null;
-            synchronized (taskLock) {
-                RenderChange currentChange = latestChange;
-                if (currentTask == this
-                        && lifecycleReady
-                        && lifecycleEpoch == ownerEpoch
-                        && currentChange != null
-                        && currentChange.isActive()
-                        && currentChange.getGeneration() == completedKey.generation) {
-                    ChainPreviewMesh mesh = session.getMesh();
-                    publishedKey = completedKey;
-                    publishedMesh = mesh;
-                    if (latestVisualState.revision == completedKey.visualRevision) {
-                        pendingPublication.set(new MeshPublication(completedKey, mesh));
-                        if (previewDiagnosticsEnabled()) {
-                            diagnosticMesh = mesh;
-                        }
+                synchronized (taskLock) {
+                    if (!valid()) {
+                        cleanupAfterTermination();
+                        return ParallelTaskResult.TERMINATED;
                     }
+                    owner.targetSequence = batch.getToSequence();
+                    owner.visualRevision = frozenVisuals.revision;
+                    long baseRevision = owner.sceneRevision;
+                    owner.sceneRevision++;
+                    pending = new ChainPreviewSceneUpdate(owner.epoch, owner.generation, baseRevision,
+                        owner.sceneRevision, owner.targetSequence, owner.visualRevision, update.getChangedPages(),
+                        update.getVisibleTargetCount(), update.getCulledTargetCount(), owner.targetSequence - 1);
+                    awaiting = pending;
+                    capacityVertices = Math.max(capacityVertices, update.getVertexCount());
+                    capacityIndices = Math.max(capacityIndices, update.getIndexCount());
+                    capacityAuxBytes = Math.max(capacityAuxBytes, update.getAuxByteCount());
+                    capacityEntries = Math.max(capacityEntries, update.getCacheEntryCount());
+                    if (previewDiagnosticsEnabled()) {
+                        MyMod.LOG.info("previewBuild gen={} cursor={} source={} processed={} recomputed={} primitives={} compiledPages={} scenePages={}",
+                            owner.generation, owner.targetSequence, batch.getHighWatermark(),
+                            update.getProcessedTargetCount(), update.getRecomputedTargetCount(),
+                            update.getChangedPrimitiveCount(), update.getCompiledPageCount(), update.getPageCount());
+                    }
+                    currentTask = null;
+                    taskSubscription = null;
                 }
+                return ParallelTaskResult.COMPLETED;
+            } catch (RuntimeException failure) {
+                cleanupAfterTermination();
+                throw failure;
+            } catch (LinkageError failure) {
+                cleanupAfterTermination();
+                MyMod.LOG.error("[ChainPreview] Scene worker linkage failed", failure);
+                return ParallelTaskResult.TERMINATED;
             }
-            session = null;
-            sessionKey = null;
-            sessionTargetCount = 0;
-            // 真机故障自证出口：默认关闭（-Dqz_miner.preview.diagnostics=true 才输出），不改任何行为。
-            if (diagnosticMesh != null) {
-                logPreviewDiagnostics(
-                    completedKey.generation,
-                    completedKey.stateRevision,
-                    completedTargetCount,
-                    diagnosticMesh.getBlockCount(),
-                    diagnosticMesh.getIndexCount());
-            }
-        }
-
-        private boolean needsBuild() {
-            synchronized (taskLock) {
-                return needsBuildLocked();
-            }
-        }
-
-        private void finish(boolean allowReschedule) {
-            if (finished) {
-                return;
-            }
-            finished = true;
-            taskFinished(this, allowReschedule);
         }
 
         @Override
         public void cleanupAfterTermination() {
-            finish(false);
+            int resetGeneration = -1;
+            synchronized (taskLock) {
+                if (currentTask == this) {
+                    currentTask = null;
+                    taskSubscription = null;
+                    owner.topology.dispose();
+                    if (pipeline == owner) {
+                        // 放弃拓扑等价于场景重放，必须换 epoch，避免旧确认与新 revision 重名。
+                        lifecycleEpoch++;
+                        pipeline = null;
+                        pending = null;
+                        awaiting = null;
+                        resetGeneration = owner.generation;
+                    }
+                }
+            }
+            if (resetGeneration >= 0) {
+                state.resetSceneSubmitted(resetGeneration);
+            }
         }
     }
 
-    static final class MeshPublication {
+    private static final class Pipeline {
+        private final long epoch;
+        private final int generation;
+        private final StreamingGeneration topology;
+        private int targetSequence;
+        private long visualRevision = -1L;
+        private long sceneRevision;
 
-        private final BuildKey key;
-        private final ChainPreviewMesh mesh;
-
-        private MeshPublication(BuildKey key, ChainPreviewMesh mesh) {
-            this.key = key;
-            this.mesh = mesh == null ? ChainPreviewMesh.EMPTY : mesh;
-        }
-
-        int getGeneration() {
-            return key.generation;
-        }
-
-        long getStateRevision() {
-            return key.stateRevision;
-        }
-
-        long getVisualRevision() {
-            return key.visualRevision;
-        }
-
-        long getLifecycleEpoch() {
-            return key.lifecycleEpoch;
-        }
-
-        ChainPreviewMesh getMesh() {
-            return mesh;
+        private Pipeline(long epoch, int generation, StreamingGeneration topology) {
+            this.epoch = epoch;
+            this.generation = generation;
+            this.topology = topology;
         }
     }
 
     private static final class VisualState {
-
         private final long revision;
         private final double cameraX;
         private final double cameraY;
         private final double cameraZ;
 
-        private VisualState(long revision, double cameraX, double cameraY, double cameraZ) {
+        private VisualState(long revision, double x, double y, double z) {
             this.revision = revision;
-            this.cameraX = cameraX;
-            this.cameraY = cameraY;
-            this.cameraZ = cameraZ;
+            this.cameraX = x;
+            this.cameraY = y;
+            this.cameraZ = z;
         }
 
-        /**
-         * @param settings 本次构建的视觉设置快照
-         * @return 冻结本次视觉 revision 的视觉参数（只在构建时构造，不在每帧路径上）
-         */
+        private VisualState next(double x, double y, double z) {
+            return new VisualState(revision + 1L, x, y, z);
+        }
+
         private VisualParameters toVisualParameters(ChainPreviewVisualSettings settings) {
-            // LOD 档位随 settings 快照注入，off 保留全部目标。
-            boolean lodEnabled = PreviewLodMode.AUTO.id().equals(settings.getLodId());
-            return new VisualParameters(
-                cameraX,
-                cameraY,
-                cameraZ,
-                settings.getAlphaFadeStartRadius(),
-                settings.getAlphaFadeEndRadius(),
-                settings.getAlphaStartValue(),
-                settings.getAlphaEndValue(),
+            return new VisualParameters(cameraX, cameraY, cameraZ, settings.getAlphaFadeStartRadius(),
+                settings.getAlphaFadeEndRadius(), settings.getAlphaStartValue(), settings.getAlphaEndValue(),
                 settings.getBarThickness())
-                .withLod(lodEnabled, settings.getLodMinAlpha())
+                .withLod(PreviewLodMode.AUTO.id().equals(settings.getLodId()), settings.getLodMinAlpha())
                 .withFaceShading(settings.isFaceShadingEnabled());
-        }
-    }
-
-    private static final class BuildKey {
-
-        private static final BuildKey NONE = new BuildKey(-1L, -1, -1L, -1L);
-
-        private final long lifecycleEpoch;
-        private final int generation;
-        private final long stateRevision;
-        private final long visualRevision;
-
-        private BuildKey(long lifecycleEpoch, int generation, long stateRevision, long visualRevision) {
-            this.lifecycleEpoch = lifecycleEpoch;
-            this.generation = generation;
-            this.stateRevision = stateRevision;
-            this.visualRevision = visualRevision;
         }
     }
 }

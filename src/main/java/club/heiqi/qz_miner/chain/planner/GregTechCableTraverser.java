@@ -16,6 +16,7 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
     private final ConnectedNeighbors neighbors = new ConnectedNeighbors();
     private TraversalPhase phase = TraversalPhase.PROCESS_CURRENT_FRONTIER;
     private ChainTarget seedTarget;
+    private RuleReadContext seedReads;
 
     public GregTechCableTraverser(ChainSession session) {
         this.session = session;
@@ -70,12 +71,20 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
     }
 
     private TraversalStepResult readSeed(ChainSearchContext context, ParallelTickControl control) {
+        if (seedReads == null) {
+            RuleReadContext reads = context.getRuleReads();
+            if (!reads.pin(seedTarget)) {
+                return PlanningCandidateGate.yieldOrTerminate(control);
+            }
+            seedReads = reads;
+        }
         PlanningCandidateGate.CommitResult result = context.tryCommitPlanningCandidate(control, seedTarget);
         TraversalStepResult stopped = PlanningCandidateGate.commitStep(result, control);
         if (stopped != null) {
             return stopped;
         }
         if (result == PlanningCandidateGate.CommitResult.AIR_COMMITTED) {
+            releaseSeed();
             seedTarget = null;
             phase = TraversalPhase.PROCESS_CURRENT_FRONTIER;
         } else {
@@ -93,6 +102,7 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
         if (result == PlanningCandidateGate.FilterResult.ACCEPTED) {
             context.getCurrentFrontier().add(seedTarget);
         }
+        releaseSeed();
         seedTarget = null;
         phase = TraversalPhase.PROCESS_CURRENT_FRONTIER;
         return TraversalStepResult.CONTINUE;
@@ -163,8 +173,16 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
     private void reset() {
         target.clear();
         neighbors.clear();
+        releaseSeed();
         seedTarget = null;
         phase = TraversalPhase.PROCESS_CURRENT_FRONTIER;
+    }
+
+    private void releaseSeed() {
+        if (seedReads != null) {
+            seedReads.release(seedTarget);
+            seedReads = null;
+        }
     }
 
     private void rememberConnectedSides(ChainSearchContext context, ChainTarget current) {
@@ -196,6 +214,9 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
             if (control.shouldYield()) {
                 return PlanningCandidateGate.yieldOrTerminate(control);
             }
+            if (!pinCenter(context)) {
+                return PlanningCandidateGate.yieldOrTerminate(control);
+            }
             neighborDirections = resolveConnectedDirections(context);
             context.recordDurableProgress();
             return TraversalStepResult.CONTINUE;
@@ -212,6 +233,21 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
             }
             return new ChainTarget(center.getX() + side.offsetX, center.getY() + side.offsetY,
                     center.getZ() + side.offsetZ);
+        }
+
+        @Override
+        protected void prefetchFrom(ChainSearchContext context, ChainTarget source, int limit) {
+            if (source == null || !source.equals(center) || neighborDirections == null) {
+                return;
+            }
+            int end = Math.min(neighborDirections.size(), index + limit);
+            for (int cursor = index; cursor < end; cursor++) {
+                ForgeDirection side = neighborDirections.get(cursor);
+                if (side != null && side != ForgeDirection.UNKNOWN) {
+                    context.getRuleReads().request(new ChainTarget(source.getX() + side.offsetX,
+                            source.getY() + side.offsetY, source.getZ() + side.offsetZ));
+                }
+            }
         }
 
         private List<ForgeDirection> resolveConnectedDirections(ChainSearchContext context) {

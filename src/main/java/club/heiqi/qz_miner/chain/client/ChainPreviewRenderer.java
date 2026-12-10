@@ -12,7 +12,7 @@ import club.heiqi.qz_miner.chain.client.render.ChainPreviewFadeController;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewGlFences;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewLegacyBackend;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewOverlayPath;
-import club.heiqi.qz_miner.chain.client.render.ChainPreviewRefreshDecision;
+import club.heiqi.qz_miner.chain.client.render.ChainPreviewScene;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewRenderBackend;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewScaleCounters;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewShaderBackend;
@@ -31,10 +31,10 @@ import net.minecraftforge.common.MinecraftForge;
 import org.lwjgl.opengl.GL11;
 
 /**
- * 渲染线程消费 CPU 网格 publication，在帧级 GL 围栏内上传并派生绘制计划。
- * WorldOverlayBackend 统一提供能力、资源代际与状态围栏，后端惰性创建，shader 失败按可用能力回退。
- * flow/wave 启用入场和 retiring 淡出，结束后释放当前网格；off 立即清空。
- * GPU 创建和释放留在渲染线程，配置及资源变化经信号在后续帧重建。
+ * 渲染线程按预算准备场景 back 页，在任何绘制 pass 前统一提交页表与 metadata。
+ * WorldOverlayBackend 统一提供能力与 GL 围栏，所有页共享一个后端和 program。
+ * 未准备齐继续绘制旧 front，提交后确认 cache 推进下一前缀；flow/wave 保留场景短淡出。
+ * GPU 创建和释放留在客户端渲染线程，配置及资源变化请求保留事实重播。
  */
 @SideOnly(Side.CLIENT)
 public class ChainPreviewRenderer {
@@ -78,9 +78,9 @@ public class ChainPreviewRenderer {
      */
     private float outlineWidthPx;
 
-    private int uploadedGeneration = -1;
-    private long uploadedStateRevision = -1L;
-    private ChainPreviewMesh activeMesh = ChainPreviewMesh.EMPTY;
+    private final ChainPreviewScene scene = new ChainPreviewScene();
+    private boolean previewRenderDisabled;
+    private boolean lifecycleSuspended;
 
     public ChainPreviewRenderer(ChainPreviewState previewState) {
         this(ChainPreviewRenderCache.createProduction(previewState));
@@ -125,7 +125,7 @@ public class ChainPreviewRenderer {
         animationClock.reset();
         fadeController.reset();
         scaleCounters.reset();
-        resetUploadState();
+        scene.resetAfterBackendDispose();
     }
 
     /**
@@ -148,35 +148,43 @@ public class ChainPreviewRenderer {
         return ChainPreviewVanillaHighlight.shouldSuppress(suppress, active, match);
     }
 
-    /**
-     * 在世界最后渲染阶段发布已完成的 CPU cache 并按 draw plan 绘制。
-     *
-     * @param event 世界渲染事件
-     */
+    /** 世界末阶段先提交一致场景，再按 pass 遍历所有 front 页。 */
     @SubscribeEvent
     public void onRenderWorldLast(RenderWorldLastEvent event) {
         Minecraft minecraft = Minecraft.getMinecraft();
-        if (minecraft == null || minecraft.theWorld == null || minecraft.thePlayer == null) {
-            clearMesh();
+        if (minecraft == null || minecraft.theWorld == null || minecraft.thePlayer == null
+                || ClientProxy.chainPreviewController == null || MyMod.chainStateService == null) {
+            if (!lifecycleSuspended) {
+                disposeForLifecycle();
+                lifecycleSuspended = true;
+            }
             return;
         }
+        lifecycleSuspended = false;
         if (!Config.clientEnablePreviewRender) {
-            clearMesh();
+            if (!previewRenderDisabled) {
+                disposeBackend();
+                animationClock.reset();
+                fadeController.reset();
+                previewRenderDisabled = true;
+            }
             return;
         }
-        if (ClientProxy.chainPreviewController == null || MyMod.chainStateService == null) {
-            clearMesh();
-            return;
+        if (previewRenderDisabled) {
+            previewRenderDisabled = false;
+            renderCache.requestSceneReplay();
         }
 
         handleOverlayResourceReload();
+        long nowNanos = System.nanoTime();
+        renderCache.refreshForCamera(
+            RenderManager.renderPosX, RenderManager.renderPosY, RenderManager.renderPosZ, nowNanos);
         refreshVisualSettings();
         boolean previewActive = renderCache.isPreviewActive();
         if (previewActive && fadeController.isRetiring()) {
-            // 新预览代抢占：旧 retiring 网格立即丢弃
-            clearMesh();
+            clearScene();
+            renderCache.requestSceneReplay();
         }
-        long nowNanos = System.nanoTime();
         if (previewActive) {
             renderPreviewFrame(nowNanos);
         } else {
@@ -184,60 +192,86 @@ public class ChainPreviewRenderer {
         }
     }
 
-    /** 激活帧：采样相机 → 选择后端 → 取回 publication → 帧围栏内上传 / 拟合 plan / 绘制。 */
+    /** 帧内先准备/提交 back 页，再绘制；只在提交点向 cache 发确认。 */
     private void renderPreviewFrame(long nowNanos) {
-        renderCache.refreshForCamera(
-            RenderManager.renderPosX,
-            RenderManager.renderPosY,
-            RenderManager.renderPosZ,
-            nowNanos);
         ChainPreviewRenderBackend active = selectBackend();
         if (active == null) {
-            clearMesh();
             return;
         }
-
-        ChainPreviewRenderCache.MeshPublication publication = renderCache.pollPublication();
-        if (publication == null && activeMesh.isEmpty()) {
-            return;
-        }
-
         try (ChainPreviewGlFences.Frame frame = overlay.beginFrame()) {
             active = ensureReadyBackend(active);
             if (active == null) {
-                // shader 初始化失败且 legacy 能力不足：本帧显式降级
                 return;
             }
-            if (publication != null) {
-                applyPublication(active, publication);
+            long epoch = renderCache.getLifecycleEpoch();
+            int generation = renderCache.getGeneration();
+            ChainPreviewSceneUpdate front = scene.getMetadata();
+            if (front != null && front.getLifecycleEpoch() != epoch) {
+                clearScene();
             }
-            float fadeAlpha = fadeController.advance(
-                true, uploadedGeneration, fadeEnabled(), animationDurationMs, nowNanos);
-            ChainPreviewDrawPlan plan = buildDrawPlan(fadeAlpha);
-            if (plan.getIndexCount() > 0) {
-                drawPreview(active, plan);
+            if (scene.hasPending() && (scene.getPendingEpoch() != epoch
+                    || scene.getPendingGeneration() != generation)) {
+                scene.cancelPending();
+            }
+            if (scene.canAcceptUpdate()) {
+                ChainPreviewSceneUpdate update = renderCache.pollSceneUpdate();
+                if (update != null) {
+                    if (update.getLifecycleEpoch() != epoch || update.getGeneration() != generation
+                            || !scene.accept(update)) {
+                        // 拒绝的交付仍占用 CPU 背压，必须显式取消并重播。
+                        clearScene();
+                        renderCache.requestSceneReplay();
+                    }
+                }
+            }
+            ChainPreviewSceneUpdate committed = scene.advance(active, scaleCounters,
+                () -> renderCache.getLifecycleEpoch() == epoch && renderCache.getGeneration() == generation
+                    && renderCache.isPreviewActive());
+            if (renderCache.getLifecycleEpoch() != epoch) {
+                clearScene();
+                return;
+            }
+            if (committed != null) {
+                renderCache.publishCapacityInto(scaleCounters);
+                scaleCounters.recordCulled(committed.getCulledTargetCount());
+                renderCache.acknowledgeScene(committed.getLifecycleEpoch(), committed.getGeneration(),
+                    committed.getSceneRevision());
+            }
+            if (!scene.isEmpty()) {
+                float fadeAlpha = fadeController.advance(
+                    true, sceneGeneration(), fadeEnabled(), animationDurationMs, nowNanos);
+                drawPreview(active, fadeAlpha, nowNanos);
             }
         }
     }
 
-    /** 预览结束后复用最后网格和当前后端播放淡出，完成时清索引，GPU 缓冲保留复用。 */
+    /** 结束时取消未提交事务，只保留最后一个完整 front 播放淡出。 */
     private void renderRetiringFrame(long nowNanos) {
-        if (backend == null || activeMesh.isEmpty() || !fadeEnabled()) {
-            clearMesh();
+        scene.cancelPending();
+        if (backend == null) {
+            scene.resetAfterBackendDispose();
             return;
+        }
+        if (scene.isEmpty() || !fadeEnabled()) {
+            clearScene();
         }
         float fadeAlpha = fadeController.advance(
-            false, uploadedGeneration, true, animationDurationMs, nowNanos);
+            false, sceneGeneration(), fadeEnabled(), animationDurationMs, nowNanos);
         if (fadeController.isIdle()) {
-            clearMesh();
-            return;
+            clearScene();
         }
         try (ChainPreviewGlFences.Frame frame = overlay.beginFrame()) {
-            ChainPreviewDrawPlan plan = buildDrawPlan(fadeAlpha);
-            if (plan.getIndexCount() > 0) {
-                drawPreview(backend, plan);
+            // 没有可见页也继续有预算地回收，空闲时不保留整代 GPU 资源。
+            scene.advance(backend, scaleCounters);
+            if (!scene.isEmpty()) {
+                drawPreview(backend, fadeAlpha, nowNanos);
             }
         }
+    }
+
+    private int sceneGeneration() {
+        ChainPreviewSceneUpdate metadata = scene.getMetadata();
+        return metadata == null ? -1 : metadata.getGeneration();
     }
 
     /**
@@ -252,6 +286,9 @@ public class ChainPreviewRenderer {
             shaderFallbackReported = false;
             backendCreationFailure = "";
             disposeBackend();
+            animationClock.reset();
+            fadeController.reset();
+            renderCache.requestSceneReplay();
         }
         lastConfiguredBackendId = configured;
 
@@ -269,9 +306,12 @@ public class ChainPreviewRenderer {
         if (backend != null && selected.equals(backend.id())) {
             return backend;
         }
-        disposeBackend();
-        animationClock.reset();
-        fadeController.reset();
+        if (backend != null) {
+            disposeBackend();
+            animationClock.reset();
+            fadeController.reset();
+            renderCache.requestSceneReplay();
+        }
         ChainPreviewRenderBackend created = createBackend(selected);
         if (created == null) {
             reportShaderFallback(selected, configured, "create-failed");
@@ -300,7 +340,7 @@ public class ChainPreviewRenderer {
             return new ChainPreviewLegacyBackend(overlay.glAccess());
         }
         try {
-            return ChainPreviewShaderBackend.create();
+            return ChainPreviewShaderBackend.create(overlay.glAccess());
         } catch (Throwable failure) {
             backendCreationFailure = failure.getClass().getSimpleName()
                 + ": " + String.valueOf(failure.getMessage());
@@ -317,6 +357,7 @@ public class ChainPreviewRenderer {
      */
     private ChainPreviewRenderBackend ensureReadyBackend(ChainPreviewRenderBackend active) {
         if (active.ensureReady()) {
+            renderCache.setCpuColorsRequired(active.usesCpuColors());
             reportBackendInUse(active);
             return active;
         }
@@ -325,21 +366,29 @@ public class ChainPreviewRenderer {
         ChainPreviewBackendReadiness.Action action =
             ChainPreviewBackendReadiness.onNotReady(active.id(), legacy.isUsable());
         if (action == ChainPreviewBackendReadiness.Action.KEEP_ACTIVE) {
-            return active;
+            return null;
         }
         if (action == ChainPreviewBackendReadiness.Action.NO_USABLE_PATH) {
             reportPathUnavailable(legacy);
-            backend = null;
+            shaderAttemptFailed = true;
+            disposeBackend();
+            renderCache.requestSceneReplay();
             return null;
         }
         reportShaderFallback(active.id(), lastConfiguredBackendId, "ensureReady-failed");
         shaderAttemptFailed = true;
-        overlay.dispose(active);
+        disposeBackend();
         animationClock.reset();
         fadeController.reset();
+        renderCache.requestSceneReplay();
         ChainPreviewRenderBackend fallback = createBackend(legacy.getBackendId());
         backend = fallback;
-        return fallback;
+        if (fallback != null && fallback.ensureReady()) {
+            renderCache.setCpuColorsRequired(fallback.usesCpuColors());
+            reportBackendInUse(fallback);
+            return fallback;
+        }
+        return null;
     }
 
     /** 后端首次就绪使用的一次性 INFO 日志（真机可一眼判断实际后端）。 */
@@ -367,50 +416,16 @@ public class ChainPreviewRenderer {
         return backendFallbackReasonSnapshot;
     }
 
-    /** 拓扑变化上传网格，同拓扑仅向消费 CPU 颜色流的后端上传颜色；shader 使用 uniform 刷新视觉。 */
-    private void applyPublication(
-            ChainPreviewRenderBackend active,
-            ChainPreviewRenderCache.MeshPublication publication) {
-        // 将构建会话已采样的容量峰值并入渲染线程计数器。
-        renderCache.publishCapacityInto(scaleCounters);
-        ChainPreviewMesh mesh = publication.getMesh();
-        boolean topologyChanged = mesh.isEmpty()
-            || publication.getGeneration() != uploadedGeneration
-            || publication.getStateRevision() != uploadedStateRevision;
-        ChainPreviewRefreshDecision.Upload upload =
-            ChainPreviewRefreshDecision.begin(topologyChanged, active.usesCpuColors());
-        if (upload == ChainPreviewRefreshDecision.Upload.COLORS && !active.uploadColors(mesh)) {
-            upload = ChainPreviewRefreshDecision.fallback(upload);
-        }
-        if (upload == ChainPreviewRefreshDecision.Upload.TOPOLOGY) {
-            active.uploadTopology(mesh);
-            // 拓扑上传时累计剔除计数，颜色刷新沿用该统计，lod=off 报零。
-            scaleCounters.recordCulled(mesh.getCulledTargetCount());
-        }
-        scaleCounters.record(upload, !mesh.isEmpty());
-        uploadedGeneration = publication.getGeneration();
-        uploadedStateRevision = publication.getStateRevision();
-        activeMesh = mesh;
-    }
-
-    /**
-     * 动画时钟与淡入淡出控制器提供完成度和包络，派生本帧绘制计划。
-     * shader 以 aAux 的逐顶点 appearOrder 实现逐波生长，legacy 整体绘制，waveEnds 留空。
-     */
-    private ChainPreviewDrawPlan buildDrawPlan(float fadeAlpha) {
-        ChainPreviewMesh mesh = activeMesh == null ? ChainPreviewMesh.EMPTY : activeMesh;
+    /** 页原点固定，视觉完成度和出现跨度由整代共享，不按页另起动画。 */
+    private ChainPreviewDrawPlan buildDrawPlan(
+            ChainPreviewScene.Page page, ChainPreviewDrawPlan.Visuals frameVisuals) {
+        ChainPreviewMesh mesh = page.getMesh();
+        ChainPreviewSceneUpdate metadata = scene.getMetadata();
         return ChainPreviewDrawPlan.derive(
-            mesh,
-            0,
-            mesh.getIndexCount(),
-            null,
-            currentVisuals(fadeAlpha),
-            ChainPreviewDrawPlan.SEMANTIC_MASK_ALL,
-            mesh.getOriginX(),
-            mesh.getOriginY(),
-            mesh.getOriginZ(),
-            scaleCounters.getRebuilds(),
-            scaleCounters.getUploads());
+            mesh, 0, mesh.getIndexCount(), null, frameVisuals, ChainPreviewDrawPlan.SEMANTIC_MASK_ALL,
+            mesh.getOriginX(), mesh.getOriginY(), mesh.getOriginZ(),
+            scaleCounters.getRebuilds(), scaleCounters.getUploads())
+            .withAppearSpan(metadata == null ? -1.0F : metadata.getMaxAppearOrder());
     }
 
     /** 视觉参数 / 动画档位快照刷新：settings 引用未变时零分配复用。 */
@@ -441,12 +456,12 @@ public class ChainPreviewRenderer {
     /**
      * 视觉参数 + 动画完成度 + 全局淡入淡出乘子；三者未变化时对应 with* 方法返回自身（零分配）。
      */
-    private ChainPreviewDrawPlan.Visuals currentVisuals(float fadeAlpha) {
+    private ChainPreviewDrawPlan.Visuals currentVisuals(float fadeAlpha, long nowNanos) {
         float animationU = animationClock.advance(
-            uploadedGeneration,
+            sceneGeneration(),
             animationModeId,
             animationDurationMs,
-            System.nanoTime());
+            nowNanos);
         return visuals.withAnimationU(animationU).withFadeAlpha(fadeAlpha);
     }
 
@@ -498,8 +513,10 @@ public class ChainPreviewRenderer {
         return settings == null ? ChainPreviewBackendSelector.AUTO : settings.getRenderBackendId();
     }
 
-    /** 执行绘制；状态与矩阵由帧级围栏恢复。 */
-    private void drawPreview(ChainPreviewRenderBackend active, ChainPreviewDrawPlan plan) {
+    /** pass 在外、页在内；整个 pass 集合只消费提交后的同一个 front。 */
+    private void drawPreview(ChainPreviewRenderBackend active, float fadeAlpha, long nowNanos) {
+        ChainPreviewDrawPlan.Visuals frameVisuals = currentVisuals(fadeAlpha, nowNanos);
+        active.beginFrame();
         GL11.glDisable(GL11.GL_TEXTURE_2D);
         GL11.glDisable(GL11.GL_LIGHTING);
         GL11.glEnable(GL11.GL_CULL_FACE);
@@ -511,33 +528,28 @@ public class ChainPreviewRenderer {
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
         GL11.glShadeModel(GL11.GL_SMOOTH);
         GL11.glMatrixMode(GL11.GL_MODELVIEW);
-        GL11.glPushMatrix();
-        try {
-            GL11.glTranslated(
-                plan.getOriginX() - RenderManager.renderPosX,
-                plan.getOriginY() - RenderManager.renderPosY,
-                plan.getOriginZ() - RenderManager.renderPosZ);
-            // 描边宽度参与档位解析：宽度 0 时 OUTLINE 收敛为单遍 XRAY（推导见
-            // ChainPreviewDepthPass.resolvePass）——否则壳段与主体几何相同，stage 仍按
-            // 2 段执行，同一处被混合两次（alpha 0.78 → 0.9516）。
-            ChainPreviewDepthPass.Pass pass = ChainPreviewDepthPass.resolvePass(
-                plan.getDepthChannel(),
-                outlineWidthPx);
-            int stageCount = ChainPreviewDepthPass.stageCount(pass);
-            // OUTLINE 派生壳段计划，XRAY 与 OCCLUDE 使用普通段；
-            // 外扩宽度取 读取面单通道（真源：ChainPreviewVisualSettings）（配置 clientPreviewOutlineWidthPx），进到这里必然 > 0。
-            ChainPreviewDrawPlan shellPlan = pass == ChainPreviewDepthPass.Pass.OUTLINE
-                ? plan.withOutlinePass(true, outlineWidthPx)
-                : null;
-            for (int stageIndex = 0; stageIndex < stageCount; stageIndex++) {
-                ChainPreviewDepthPass.Stage stage = ChainPreviewDepthPass.stage(pass, stageIndex);
-                applyDepthStage(stage);
-                ChainPreviewDrawPlan stagePlan =
-                    ChainPreviewDepthPass.isOutlineShellStage(pass, stageIndex) ? shellPlan : plan;
-                active.draw(stagePlan.withDistanceFade(stage.isDistanceFadeEnabled()));
+        ChainPreviewDepthPass.Pass pass = ChainPreviewDepthPass.resolvePass(
+            frameVisuals.getDepthChannel(), outlineWidthPx);
+        int stageCount = ChainPreviewDepthPass.stageCount(pass);
+        for (int stageIndex = 0; stageIndex < stageCount; stageIndex++) {
+            ChainPreviewDepthPass.Stage stage = ChainPreviewDepthPass.stage(pass, stageIndex);
+            applyDepthStage(stage);
+            boolean shell = ChainPreviewDepthPass.isOutlineShellStage(pass, stageIndex);
+            for (ChainPreviewScene.Page page : scene.pages()) {
+                ChainPreviewDrawPlan plan = buildDrawPlan(page, frameVisuals)
+                    .withOutlinePass(shell, shell ? outlineWidthPx : 0.0F)
+                    .withDistanceFade(stage.isDistanceFadeEnabled());
+                GL11.glPushMatrix();
+                try {
+                    GL11.glTranslated(
+                        (double) plan.getOriginX() - RenderManager.renderPosX,
+                        (double) plan.getOriginY() - RenderManager.renderPosY,
+                        (double) plan.getOriginZ() - RenderManager.renderPosZ);
+                    active.drawPage(page.getResource(), plan);
+                } finally {
+                    GL11.glPopMatrix();
+                }
             }
-        } finally {
-            GL11.glPopMatrix();
         }
     }
 
@@ -552,23 +564,11 @@ public class ChainPreviewRenderer {
         GL11.glDepthMask(stage.isDepthMaskEnabled());
     }
 
-    /** 清空当前网格索引并复位动画；帧外路径通过独立绑定围栏保护 GL 状态。 */
-    private void clearMesh() {
+    /** 清 front 与未提交事务，页资源在后续帧按预算回收。 */
+    private void clearScene() {
         animationClock.reset();
         fadeController.reset();
-        ChainPreviewRenderBackend active = backend;
-        if (active == null) {
-            resetUploadState();
-            return;
-        }
-        overlay.clearMesh(active);
-        resetUploadState();
-    }
-
-    private void resetUploadState() {
-        uploadedGeneration = -1;
-        uploadedStateRevision = -1L;
-        activeMesh = ChainPreviewMesh.EMPTY;
+        scene.clear();
     }
 
     private void disposeBackend() {
@@ -576,6 +576,8 @@ public class ChainPreviewRenderer {
             overlay.dispose(backend);
             backend = null;
         }
+        scene.resetAfterBackendDispose();
+        backendInUseReported = false;
     }
 
     /** 帧内消费重载信号并作废后端、上传状态与失败记忆，下一次后端选择时惰性重建。 */
@@ -586,7 +588,7 @@ public class ChainPreviewRenderer {
         disposeBackend();
         animationClock.reset();
         fadeController.reset();
-        resetUploadState();
+        renderCache.requestSceneReplay();
         lastConfiguredBackendId = null;
         shaderAttemptFailed = false;
         shaderFallbackReported = false;

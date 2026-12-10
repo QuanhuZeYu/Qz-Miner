@@ -3,6 +3,8 @@ package club.heiqi.qz_miner.chain.client.render;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.client.ChainPreviewMesh;
@@ -35,21 +37,25 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
     private static final int DIRECTION_STRIDE_BYTES = ChainPreviewMesh.DIRECTION_BYTES_PER_VERTEX;
 
     private final ChainPreviewShaderProgram program;
+    private final ChainPreviewGlFences.Access glAccess;
 
     /** 程序首次就绪的能力对账日志是否已输出（一次性）。 */
     private boolean programReadyReported;
 
-    private int vao;
-    private int vbo;
-    private int abo;
-    private int dbo;
-    private int ebo;
-    private int vboCapacity;
-    private int aboCapacity;
-    private int dboCapacity;
-    private int eboCapacity;
-    private int indexCount;
-    private int vertexCount;
+    /** 页仅持有几何句柄，所有页共用上面的 program 与下面的 staging。 */
+    private static final class ShaderPage implements PageResource {
+
+        private int vao;
+        private int vbo;
+        private int abo;
+        private int dbo;
+        private int ebo;
+        private int indexCount;
+        private int vertexCount;
+    }
+
+    private final Set<ShaderPage> pages = new LinkedHashSet<ShaderPage>();
+    private ShaderPage compatibilityPage;
 
     private boolean initialized;
     private boolean unavailable;
@@ -65,8 +71,8 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
     private double matrixExpectedMagnitude = Double.NaN;
     /** 自检失败原因（一次性）；空串表示从未失败。 */
     private String matrixSourceFailure = "";
-    /** 同代最大出现序号（扫描 aAux 得到）；< 0 表示无 aAux（关闭生长比较），0 表示单目标。 */
-    private float appearSpan = -1.0F;
+    /** 旧单页入口的跨度；生产场景统一读取 plan 的全代跨度。 */
+    private float compatibilityAppearSpan = -1.0F;
 
     /** 生长 uniform 复用缓冲：out[0] = uAnimProgress，out[1] = uAppearSpan（每帧零分配）。 */
     private final float[] animationUniform = new float[2];
@@ -74,6 +80,10 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
     private final float[][] colorPaletteScratch = new float[ChainPreviewShaderMath.PALETTE_SLOT_COUNT][3];
     /** 相机相对 origin 复用缓冲（double 域相减结果，每帧零分配）。 */
     private final double[] originRelative = new double[3];
+    private float framePixelScale;
+    private ChainPreviewDrawPlan.Visuals commonUniformVisuals;
+    private float commonUniformSpan = -1.0F;
+    private boolean commonUniformDistanceFade;
 
     /*
      * shader 后端统一使用三角形。Mesh 和 ChainPreviewDrawPlan 继续以 quad 索引为
@@ -131,7 +141,7 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
     private int attributeDirection = -1;
 
     public ChainPreviewShaderBackend() {
-        this(new ChainPreviewShaderProgram(), LWJGL_ALLOCATOR);
+        this(new ChainPreviewShaderProgram(), LWJGL_ALLOCATOR, ChainPreviewGlFences.LWJGL);
     }
 
     ChainPreviewShaderBackend(ChainPreviewShaderProgram program) {
@@ -139,8 +149,14 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
     }
 
     ChainPreviewShaderBackend(ChainPreviewShaderProgram program, BufferAllocator allocator) {
+        this(program, allocator, ChainPreviewGlFences.LWJGL);
+    }
+
+    private ChainPreviewShaderBackend(
+            ChainPreviewShaderProgram program, BufferAllocator allocator, ChainPreviewGlFences.Access glAccess) {
         this.program = program;
         this.allocator = allocator;
+        this.glAccess = glAccess == null ? ChainPreviewGlFences.LWJGL : glAccess;
     }
 
     /**
@@ -150,6 +166,11 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
      */
     public static ChainPreviewRenderBackend create() {
         return new ChainPreviewShaderBackend();
+    }
+
+    /** 页释放沿覆盖层的统一绑定访问点，program 仍由一个后端独占。 */
+    public static ChainPreviewRenderBackend create(ChainPreviewGlFences.Access glAccess) {
+        return new ChainPreviewShaderBackend(new ChainPreviewShaderProgram(), LWJGL_ALLOCATOR, glAccess);
     }
 
     @Override
@@ -171,7 +192,7 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
      */
     @Override
     public boolean ensureReady() {
-        if (unavailable) {
+        if (unavailable || program.isUnavailable()) {
             return false;
         }
         if (initialized) {
@@ -186,7 +207,6 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
             }
             // 写 VAO 前解析驱动实际分配的属性槽位。
             resolveAttributeBindings();
-            initializeGl();
             initialized = true;
             failureReason = "";
             reportProgramReady();
@@ -194,81 +214,92 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
         } catch (Throwable failure) {
             unavailable = true;
             failureReason = failure.getClass().getSimpleName() + ": " + String.valueOf(failure.getMessage());
-            try {
-                releaseGl();
-            } catch (Throwable cleanupFailure) {
-                // 上下文不可用时清理也会失败；此时句柄已随上下文失效，收敛掉即可。
-            }
+            program.dispose();
             return false;
         }
     }
 
     @Override
-    public void uploadTopology(ChainPreviewMesh mesh) {
-        // 空网格仅清绘制范围，帧外 clearMesh 因此保持惰性初始化。
-        if (mesh == null || mesh.isEmpty()) {
-            indexCount = 0;
-            vertexCount = 0;
-            appearSpan = -1.0F;
-            return;
+    public PageResource preparePage(ChainPreviewMesh mesh, PageResource previous, boolean topologyChanged) {
+        if (mesh == null || mesh.isEmpty() || !ensureReady()) {
+            return null;
         }
-        if (!ensureReady()) {
-            return;
+        ShaderPage old = previous instanceof ShaderPage ? (ShaderPage) previous : null;
+        if (!topologyChanged && old != null && pages.contains(old)) {
+            // shader 颜色由 uniform 计算，视觉刷新无需改写任何几何缓冲。
+            return old;
         }
+        ShaderPage page = new ShaderPage();
+        pages.add(page);
+        int previousArrayBuffer = 0;
+        boolean arrayBufferCaptured = false;
+        try {
+            previousArrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+            arrayBufferCaptured = true;
+            page.vao = GL30.glGenVertexArrays();
+            page.vbo = GL15.glGenBuffers();
+            page.abo = GL15.glGenBuffers();
+            page.dbo = GL15.glGenBuffers();
+            page.ebo = GL15.glGenBuffers();
+            GL30.glBindVertexArray(page.vao);
 
-        float[] vertices = mesh.vertexArray();
-        int[] indices = mesh.indexArray();
-        byte[] aux = mesh.isAuxAvailable() ? mesh.auxArray() : null;
-        byte[] directions = mesh.isDirectionAvailable() ? mesh.directionArray() : null;
-        int vertexFloatCount = mesh.getVertexFloatCount();
+            int vertexFloatCount = mesh.getVertexFloatCount();
+            page.vertexCount = vertexFloatCount / 3;
+            page.indexCount = expandQuadsToTriangles(mesh.indexArray(), mesh.getIndexCount());
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.vbo);
+            // 保留 Angelica 已验证的页内 orphan + offset 0 全量写入，不追加到整场景大缓冲。
+            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, calculateNewCapacity(vertexFloatCount * 4),
+                GL15.GL_DYNAMIC_DRAW);
+            vertexStaging = prepareFloatBuffer(vertexStaging, mesh.vertexArray(), vertexFloatCount);
+            GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, vertexStaging);
+            uploadAux(page, mesh.isAuxAvailable() ? mesh.auxArray() : null, page.vertexCount);
+            uploadDirections(page, mesh.isDirectionAvailable() ? mesh.directionArray() : null, page.vertexCount);
 
-        // plan 的索引语义恒为 mesh 的 quad 索引；shader EBO 在此处按 4→6 展开。
-        int quadIndexCount = mesh.getIndexCount();
-        int uploadIndexCount = expandQuadsToTriangles(indices, quadIndexCount);
-        int[] uploadIndices = triangleIndexScratch;
-        indexCount = uploadIndexCount;
-        vertexCount = vertexFloatCount / 3;
-        // 原点留到 draw 读取本帧 plan，与 renderer 换基和 legacy 保持同源。
-        appearSpan = maxAppearOrder(aux, vertexCount);
-
-        // ARRAY_BUFFER 绑定是**全局**状态（不属于 VAO）：本方法为写 VBO / ABO 连续切换绑定，
-        // 必须在出口成对恢复，否则会把「当前绑定 = 我们的内部缓冲」泄漏给后续渲染路径。
-        //
-        // 为什么这条泄漏在本环境是致命的：Angelica 的 GLSM 带有 GLStateManager 状态缓存层
-        // （com.gtnewhorizons.angelica.glsm.GLStateManager + glsm/recording/*），它按**自己的缓存**
-        // 判断「绑定是否已是目标」；我们直接调用原生 GL15 绕过该缓存，一旦缓存与实际不一致，
-        // 它后续的缓冲上传/重分配就会落到我们当前绑定的缓冲上。真机表型正是：VBO 全 0 而 EBO 正常
-        // （EBO 绑定属于 VAO 状态，随 glBindVertexArray(0) 一起收敛，所以从未被串扰）。
-        int previousArrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
-
-        GL30.glBindVertexArray(vao);
-
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
-        int requiredVboSize = vertexFloatCount * 4;
-        // Angelica GLSMRedirector/GLStateManager 环境实机出现复用缓冲写入丢失；
-        // 每次全量上传先 orphan 再写入，使用已验证的分配与写入组合。
-        vboCapacity = calculateNewCapacity(requiredVboSize);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, vboCapacity, GL15.GL_DYNAMIC_DRAW);
-        vertexStaging = prepareFloatBuffer(vertexStaging, vertices, vertexFloatCount);
-        GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, vertexStaging);
-
-        uploadAux(aux, vertexCount);
-        uploadDirections(directions, vertexCount);
-
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ebo);
-        int requiredEboSize = indexCount * 4;
-        // EBO 同样先重新分配，再写入全量索引。
-        eboCapacity = calculateNewCapacity(requiredEboSize);
-        GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, eboCapacity, GL15.GL_DYNAMIC_DRAW);
-        indexStaging = prepareIntBuffer(indexStaging, uploadIndices, uploadIndexCount);
-        GL15.glBufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, 0, indexStaging);
-
-        GL30.glBindVertexArray(0);
-        // 恢复进入上传前的全局 ARRAY_BUFFER 绑定。
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, previousArrayBuffer);
+            GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, page.ebo);
+            GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, calculateNewCapacity(page.indexCount * 4),
+                GL15.GL_DYNAMIC_DRAW);
+            indexStaging = prepareIntBuffer(indexStaging, triangleIndexScratch, page.indexCount);
+            GL15.glBufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, 0, indexStaging);
+            bindVertexLayout(page);
+            return page;
+        } catch (Throwable failure) {
+            unavailable = true;
+            failureReason = failure.getClass().getSimpleName() + ": " + String.valueOf(failure.getMessage());
+            releasePage(page);
+            return null;
+        } finally {
+            try {
+                GL30.glBindVertexArray(0);
+                // ARRAY_BUFFER 不属于 VAO，显式恢复以保持 Angelica GLSM 缓存与真实绑定一致。
+                if (arrayBufferCaptured) {
+                    GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, previousArrayBuffer);
+                }
+            } catch (Throwable ignored) {
+                // 上下文失效时交由帧围栏静默收口，不覆盖已锁存的上传失败。
+            }
+        }
     }
 
-    /** shader 路径不消费 CPU 颜色流：颜色在 GPU 侧由 aAux + uniform 调色板产生。 */
+    /** 保留单页兼容入口；生产 renderer 只使用 preparePage/drawPage。 */
+    @Override
+    public void uploadTopology(ChainPreviewMesh mesh) {
+        if (mesh == null || mesh.isEmpty()) {
+            if (compatibilityPage != null) {
+                compatibilityPage.indexCount = 0;
+            }
+            compatibilityAppearSpan = -1.0F;
+            return;
+        }
+        ShaderPage next = (ShaderPage) preparePage(mesh, null, true);
+        if (next == null) {
+            return;
+        }
+        releasePage(compatibilityPage);
+        compatibilityPage = next;
+        compatibilityAppearSpan = maxAppearOrder(mesh.isAuxAvailable() ? mesh.auxArray() : null, mesh.getVertexCount());
+    }
+
+    /** shader 路径不消费 CPU 颜色流，视觉由共享 uniform 更新。 */
     @Override
     public boolean uploadColors(ChainPreviewMesh mesh) {
         return false;
@@ -276,7 +307,24 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
 
     @Override
     public void draw(ChainPreviewDrawPlan plan) {
-        if (!initialized || unavailable || indexCount <= 0 || plan == null) {
+        beginFrame();
+        drawPage(compatibilityPage, plan);
+    }
+
+    @Override
+    public void beginFrame() {
+        commonUniformVisuals = null;
+        if (initialized && !unavailable) {
+            // 所有页和 pass 共用一个视口采样，不把 GL_VIEWPORT 查询放大到页数。
+            framePixelScale = program.readPixelScale();
+        }
+    }
+
+    @Override
+    public void drawPage(PageResource resource, ChainPreviewDrawPlan plan) {
+        ShaderPage page = resource instanceof ShaderPage ? (ShaderPage) resource : null;
+        if (!initialized || unavailable || page == null || !pages.contains(page)
+                || page.indexCount <= 0 || plan == null) {
             return;
         }
         int visibleIndexCount = plan.getVisibleIndexCount();
@@ -287,29 +335,36 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
         // plan 仍以 quad 索引描述可见范围；shader EBO 已逐 quad 展开为 6 个三角形索引。
         indexOffset = indexOffset / 4 * 6;
         visibleIndexCount = visibleIndexCount / 4 * 6;
-        if (indexOffset + visibleIndexCount > indexCount) {
-            visibleIndexCount = indexCount - indexOffset;
+        if (indexOffset + visibleIndexCount > page.indexCount) {
+            visibleIndexCount = page.indexCount - indexOffset;
             if (visibleIndexCount <= 0) {
                 return;
             }
         }
 
         int previousProgram = 0;
+        int previousArrayBuffer = 0;
+        boolean arrayBufferCaptured = false;
         try {
             // GL_CURRENT_PROGRAM 由此处显式保存和恢复。
             previousProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
             program.use();
+            if (program.isUnavailable()) {
+                unavailable = true;
+                failureReason = program.getLastFailureMessage();
+                return;
+            }
             if (!applyUniforms(plan)) {
                 // 相机矩阵来源不可信：本帧不画（绝不留错误空间的一帧）。后端已被置为一次性不可用，
                 // 下一帧由 renderer 既有的 ensureReadyBackend() 永久回退 legacy。
                 return;
             }
 
-            GL30.glBindVertexArray(vao);
-            // 每帧显式重设属性布局：本环境是 core profile + GLSM，VAO 的 attrib 记录不保证
-            // 在外部渲染路径之后仍然有效（详见 bindVertexLayout 的 javadoc）。
-            int previousArrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
-            bindVertexLayout();
+            GL30.glBindVertexArray(page.vao);
+            // core profile + GLSM 下每页每帧重设属性布局，不能依赖外部路径后的 VAO 缓存。
+            previousArrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+            arrayBufferCaptured = true;
+            bindVertexLayout(page);
             GL20.glEnableVertexAttribArray(attributePosition);
             GL20.glEnableVertexAttribArray(attributeAux);
             GL20.glEnableVertexAttribArray(attributeDirection);
@@ -325,8 +380,6 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
             GL20.glDisableVertexAttribArray(attributeAux);
             GL20.glDisableVertexAttribArray(attributePosition);
             GL30.glBindVertexArray(0);
-            // GL_ARRAY_BUFFER 绑定不属于 VAO，必须显式还原（本环境没有可用的固定管线围栏）。
-            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, previousArrayBuffer);
         } catch (Throwable failure) {
             // 渲染帧不得因着色器路径抛异常：计数并让本帧静默结束，下一帧仍可绘制。
             drawFailures++;
@@ -335,6 +388,14 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
             }
         } finally {
             // 异常路径也必须还回进入前的 program 绑定，否则残留本程序影响后续原版渲染。
+            try {
+                GL30.glBindVertexArray(0);
+                if (arrayBufferCaptured) {
+                    GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, previousArrayBuffer);
+                }
+            } catch (Throwable ignored) {
+                // 绑定恢复失败不影响下面独立恢复 program。
+            }
             try {
                 GL20.glUseProgram(previousProgram);
             } catch (Throwable ignored) {
@@ -346,19 +407,28 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
 
     @Override
     public void dispose() {
-        indexCount = 0;
-        vertexCount = 0;
-        appearSpan = -1.0F;
-        program.dispose();
-        try {
-            releaseGl();
-        } catch (Throwable failure) {
-            // dispose 可能在帧外生命周期调用，GL 上下文可能已失效：不得向上抛。
+        while (!pages.isEmpty()) {
+            releasePage(pages.iterator().next());
         }
+        compatibilityPage = null;
+        compatibilityAppearSpan = -1.0F;
+        commonUniformVisuals = null;
+        framePixelScale = 0.0F;
+        program.dispose();
+        vertexStaging = null;
+        indexStaging = null;
+        auxStaging = null;
+        directionStaging = null;
+        undefinedAuxStaging = null;
+        triangleIndexScratch = null;
         initialized = false;
         unavailable = false;
+        programReadyReported = false;
         failureReason = "";
         drawFailures = 0L;
+        attributePosition = -1;
+        attributeAux = -1;
+        attributeDirection = -1;
         matrixSourceFailure = "";
         matrixTranslationMagnitude = Float.NaN;
         matrixExpectedMagnitude = Double.NaN;
@@ -366,32 +436,15 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
 
     @Override
     public String describe() {
-        StringBuilder text = new StringBuilder(ID).append('{')
-            .append("program=").append(program.getProgramId())
-            .append(", vao=").append(vao)
-            .append(", vbo=").append(vbo)
-            .append(", abo=").append(abo)
-            .append(", ebo=").append(ebo)
-            .append(", indexCount=").append(indexCount)
-            .append(", vertexCount=").append(vertexCount)
-            .append(", appearSpan=").append(appearSpan)
-            .append(", initialized=").append(initialized)
-            .append(", unavailable=").append(unavailable)
-            .append(", drawFailures=").append(drawFailures)
-            .append(", matrix=").append(describeMatrixSource())
-            .append(", ").append(program.describePixelScaleCache())
-            .append(", ").append(program.getCapabilityReport())
-            .append('}');
-        if (!failureReason.isEmpty()) {
-            text.append(" failure=").append(failureReason);
-        }
-        if (program.isUnavailable() && !program.getLastFailureMessage().isEmpty()) {
-            text.append(" shaderFailure=").append(program.getLastFailureMessage());
-        }
-        if (program.hasMissingMatrixUniforms()) {
-            text.append(" matrixUniforms=missing");
-        }
-        return text.toString();
+        return ID + "{program=" + program.getProgramId()
+            + ", pages=" + pages.size()
+            + ", initialized=" + initialized
+            + ", unavailable=" + unavailable
+            + ", drawFailures=" + drawFailures
+            + ", matrix=" + describeMatrixSource()
+            + ", " + program.describePixelScaleCache()
+            + ", " + program.getCapabilityReport()
+            + ", failure=" + failureReason + "}";
     }
 
     /**
@@ -566,7 +619,26 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
         if (!uploadCameraMatrices(plan, originRelativeX, originRelativeY, originRelativeZ)) {
             return false;
         }
+        float globalSpan = plan.getAppearSpan();
+        float span = globalSpan >= 0.0F ? globalSpan : compatibilityAppearSpan;
+        if (commonUniformVisuals != null && commonUniformVisuals.equals(plan.getVisuals())
+                && commonUniformSpan == span && commonUniformDistanceFade == plan.isDistanceFadeEnabled()) {
+            return true;
+        }
+        applyCommonUniforms(plan, span);
+        if (program.isUnavailable()) {
+            unavailable = true;
+            failureReason = program.getLastFailureMessage();
+            return false;
+        }
+        commonUniformVisuals = plan.getVisuals();
+        commonUniformSpan = span;
+        commonUniformDistanceFade = plan.isDistanceFadeEnabled();
+        return true;
+    }
 
+    /** 同一 pass 的公共视觉只写一次，后续页仅更新换基原点与矩阵。 */
+    private void applyCommonUniforms(ChainPreviewDrawPlan plan, float span) {
         program.setFadeCurve(
             plan.getFadeStartRadius(),
             plan.getFadeEndRadius(),
@@ -574,10 +646,10 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
             plan.getAlphaStart());
         program.setMinScreenWidthPx(plan.getMinScreenWidthPx());
         program.setBarThickness(plan.getBarThickness());
-        program.setPixelScale(program.readPixelScale());
+        program.setPixelScale(framePixelScale);
 
         // 序号总数语义（T13-D1）与 u >= 1 的整段可见出口都折进 growthUniforms（纯函数，可 headless 断言）。
-        growthUniforms(plan, appearSpan, animationUniform);
+        growthUniforms(plan, span, animationUniform);
         program.setAnimation(animationUniform[0], animationUniform[1]);
 
         // 淡入淡出包络（B3.2 / L5）：与距离淡出、逐波生长相乘得到最终 alpha。
@@ -603,7 +675,6 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
         // 逐位等于 legacy 颜色流（不经 int 往返，避免 0.9 → 230/255 的 8bit 量化色差）；
         // 其余五槽是本轮新增的按大模式区分色（显式 0xRRGGBB，/255 换算）。
         applyColorPalette(plan);
-        return true;
     }
 
     /**
@@ -767,31 +838,24 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
         }
     }
 
-    private void uploadAux(byte[] aux, int vertexCount) {
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, abo);
-        int requiredAboSize = Math.max(vertexCount * ChainPreviewMesh.AUX_BYTES_PER_VERTEX, 1);
-        if (aux == null || aux.length < requiredAboSize) {
-            // 缺失或不足的语义流整段填未定义值，覆盖全部顶点。
-            aboCapacity = calculateNewCapacity(requiredAboSize);
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, aboCapacity, GL15.GL_DYNAMIC_DRAW);
-            undefinedAuxStaging = prepareUndefinedBuffer(undefinedAuxStaging, requiredAboSize, allocator);
-            auxStaging = undefinedAuxStaging;
-            GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, auxStaging);
-            return;
+    private void uploadAux(ShaderPage page, byte[] aux, int vertexCount) {
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.abo);
+        int required = Math.max(vertexCount * ChainPreviewMesh.AUX_BYTES_PER_VERTEX, 1);
+        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, calculateNewCapacity(required), GL15.GL_DYNAMIC_DRAW);
+        if (aux == null || aux.length < required) {
+            undefinedAuxStaging = prepareUndefinedBuffer(undefinedAuxStaging, required, allocator);
+            GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, requireDirect(undefinedAuxStaging));
+        } else {
+            auxStaging = prepareByteBuffer(auxStaging, aux);
+            GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, requireDirect(auxStaging));
         }
-        // 与位置流共用先 orphan 再全量写入的策略。
-        aboCapacity = calculateNewCapacity(requiredAboSize);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, aboCapacity, GL15.GL_DYNAMIC_DRAW);
-        auxStaging = prepareByteBuffer(auxStaging, aux);
-        GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, auxStaging);
     }
 
-    /** 全量上传方向流，每次 orphan 缓冲后写入；缺失或退化方向填零，shader 使用原顶点位置。 */
-    private void uploadDirections(byte[] directions, int vertexCount) {
+    /** 每页方向流同样 orphan 后从 offset 0 写入，缺失时填零。 */
+    private void uploadDirections(ShaderPage page, byte[] directions, int vertexCount) {
         int bytes = vertexCount * ChainPreviewMesh.DIRECTION_BYTES_PER_VERTEX;
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, dbo);
-        dboCapacity = calculateNewCapacity(bytes);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, dboCapacity, GL15.GL_DYNAMIC_DRAW);
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.dbo);
+        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, calculateNewCapacity(bytes), GL15.GL_DYNAMIC_DRAW);
         if (directions != null && directions.length >= bytes) {
             directionStaging = prepareDirectionBuffer(directionStaging, directions, bytes);
         } else {
@@ -829,8 +893,7 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
     /**
      * 构造长度为 required 的「未定义」aAux 缓冲（全 0xFF）。
      *
-     * <p>只有在无 aAux 流或流长不足时才走这里；容量不足时一次填充，之后复用，
-     * 不退化成逐顶点循环。</p>
+     * <p>缺流时只写本页有效范围；容量可复用，但不能上传上个大页残留的尾部。</p>
      */
     static ByteBuffer prepareUndefinedBuffer(ByteBuffer buffer, int required, BufferAllocator allocator) {
         int target = Math.max(required, 1);
@@ -839,19 +902,20 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
             // 真机表型：nvoglv64.dll 内部 + GL15C.glBufferSubData 的 EXCEPTION_ACCESS_VIOLATION。
             buffer = allocator.byteBuffer(calculateElementCapacity(target));
         }
-        // put(index, value) 是绝对写入，不移动 position，也无需 limit 技巧。
+        buffer.clear();
+        // 先恢复容量上界，再绝对写入；上次小页留下的 limit 不能阻止本次较大页填充。
         for (int i = 0; i < target; i++) {
             buffer.put(i, (byte) 0xFF);
         }
         buffer.position(0);
-        buffer.limit(buffer.capacity());
+        buffer.limit(target);
         return buffer;
     }
 
     /**
-     * 扫描 aAux 求同代最大出现序号（生长归一化分母）。
+     * 单页兼容入口扫描 aAux 求最大出现序号。
      *
-     * <p>只在 uploadTopology 时执行一次（代级），不在每帧路径上。0xFFFF 视为未定义不参与。</p>
+     * <p>生产场景直接消费 metadata 的全代跨度，不扫描各页。0xFFFF 视为未定义不参与。</p>
      */
     static float maxAppearOrder(byte[] aux, int vertexCount) {
         if (aux == null || aux.length < ChainPreviewMesh.AUX_BYTES_PER_VERTEX) {
@@ -914,12 +978,12 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
      * 会在外部渲染路径改动后读到非几何数据——真机表型正是「整链塌缩到瞄准方块的一个面上」。
      * 本方法幂等，代价是每帧 3 次 {@code glVertexAttribPointer}；GL_ARRAY_BUFFER 绑定由调用方还原。</p>
      */
-    private void bindVertexLayout() {
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
+    private void bindVertexLayout(ShaderPage page) {
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.vbo);
         GL20.glVertexAttribPointer(attributePosition, 3, GL11.GL_FLOAT, false, POSITION_STRIDE_BYTES, 0L);
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, abo);
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.abo);
         GL20.glVertexAttribPointer(attributeAux, 4, GL11.GL_UNSIGNED_BYTE, true, AUX_STRIDE_BYTES, 0L);
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, dbo);
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.dbo);
         GL20.glVertexAttribPointer(attributeDirection, 4, GL11.GL_BYTE, true, DIRECTION_STRIDE_BYTES, 0L);
     }
 
@@ -936,89 +1000,36 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
         }
     }
 
-    private void initializeGl() {
-        vao = GL30.glGenVertexArrays();
-        vbo = GL15.glGenBuffers();
-        abo = GL15.glGenBuffers();
-        dbo = GL15.glGenBuffers();
-        ebo = GL15.glGenBuffers();
-        vboCapacity = INITIAL_CAPACITY;
-        aboCapacity = INITIAL_CAPACITY;
-        dboCapacity = INITIAL_CAPACITY;
-        eboCapacity = INITIAL_CAPACITY;
-
-        GL30.glBindVertexArray(vao);
-
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, vboCapacity, GL15.GL_DYNAMIC_DRAW);
-        // 顶点属性契约（真源：preview.vert 头部属性段）：aPos = 3 x float32（相对 meshOrigin 的局部坐标）。槽位取运行时解析值。
-        GL20.glVertexAttribPointer(attributePosition, 3, GL11.GL_FLOAT, false, POSITION_STRIDE_BYTES, 0L);
-        GL20.glEnableVertexAttribArray(attributePosition);
-
-        // 顶点属性契约（真源：preview.vert 头部属性段）：aAux = 4 x uint8 normalized（semanticClass / tubeEdge / appearOrder u16 LE）
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, abo);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, aboCapacity, GL15.GL_DYNAMIC_DRAW);
-        GL20.glVertexAttribPointer(attributeAux, 4, GL11.GL_UNSIGNED_BYTE, true, AUX_STRIDE_BYTES, 0L);
-        GL20.glEnableVertexAttribArray(attributeAux);
-
-        // 顶点属性契约（真源：preview.vert 头部属性段）（T51）：aDirection = 4 x int8 normalized（xyz 为面法线，w 为对齐保留位）。
-        // 顶点按面分裂后每顶点恰属一个面，方向恒为单位面法线，不存在零方向顶点。
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, dbo);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, dboCapacity, GL15.GL_DYNAMIC_DRAW);
-        GL20.glVertexAttribPointer(attributeDirection, 4, GL11.GL_BYTE, true, DIRECTION_STRIDE_BYTES, 0L);
-        GL20.glEnableVertexAttribArray(attributeDirection);
-
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ebo);
-        GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, eboCapacity, GL15.GL_DYNAMIC_DRAW);
-
-        GL30.glBindVertexArray(0);
-    }
-
-    private void releaseGl() {
-        attributePosition = -1;
-        attributeAux = -1;
-        int deletedVao = vao;
-        int deletedVbo = vbo;
-        int deletedAbo = abo;
-        int deletedDbo = dbo;
-        int deletedEbo = ebo;
-        boolean release = initialized
-            || deletedVao != 0
-            || deletedVbo != 0
-            || deletedAbo != 0
-            || deletedDbo != 0
-            || deletedEbo != 0;
-        vao = 0;
-        vbo = 0;
-        abo = 0;
-        dbo = 0;
-        ebo = 0;
-        vboCapacity = 0;
-        aboCapacity = 0;
-        dboCapacity = 0;
-        eboCapacity = 0;
-        vertexStaging = null;
-        indexStaging = null;
-        auxStaging = null;
-        directionStaging = null;
-        if (!release) {
+    @Override
+    public void releasePage(PageResource resource) {
+        if (!(resource instanceof ShaderPage)) {
             return;
         }
-
-        ChainPreviewGlBindings previous = ChainPreviewGlBindings.capture();
+        ShaderPage page = (ShaderPage) resource;
+        if (!pages.remove(page)) {
+            return;
+        }
+        if (compatibilityPage == page) {
+            compatibilityPage = null;
+        }
+        ChainPreviewGlBindings.Access bindingAccess = ChainPreviewGlFences.bindingsQuietly(glAccess);
+        ChainPreviewGlBindings previous = ChainPreviewGlFences.captureBindingsQuietly(bindingAccess);
         try {
             GL30.glBindVertexArray(0);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
-            GL30.glDeleteVertexArrays(deletedVao);
-            GL15.glDeleteBuffers(deletedVbo);
-            GL15.glDeleteBuffers(deletedAbo);
-            GL15.glDeleteBuffers(deletedDbo);
-            GL15.glDeleteBuffers(deletedEbo);
+            GL30.glDeleteVertexArrays(page.vao);
+            GL15.glDeleteBuffers(page.vbo);
+            GL15.glDeleteBuffers(page.abo);
+            GL15.glDeleteBuffers(page.dbo);
+            GL15.glDeleteBuffers(page.ebo);
+        } catch (Throwable ignored) {
+            // 上下文失效时句柄已从所有权集合移除，生命周期不再重复删除。
         } finally {
-            // shader 颜色由语义流和 uniform 生成，CBO 句柄填零。
-            previous.withoutDeletedBuffers(
-                deletedVao, deletedVbo, 0, deletedAbo, deletedDbo, deletedEbo).restore();
+            ChainPreviewGlFences.restoreBindingsQuietly(
+                previous == null ? null
+                    : previous.withoutDeletedBuffers(page.vao, page.vbo, 0, page.abo, page.dbo, page.ebo),
+                bindingAccess);
         }
     }
 

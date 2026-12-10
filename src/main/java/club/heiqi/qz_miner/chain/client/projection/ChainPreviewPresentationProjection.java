@@ -215,6 +215,7 @@ public final class ChainPreviewPresentationProjection {
         boolean previewCompleted = previewState != null && previewState.isCompleted();
         int scannedCount = previewState == null ? 0 : previewState.getScannedCount();
         int matchedCount = previewState == null ? 0 : previewState.getMatchedCount();
+        int sceneSubmittedCount = previewState == null ? 0 : previewState.getSceneSubmittedTargetCount();
         ChainPreviewState.TruncationReason truncationReason = previewState == null
                 ? ChainPreviewState.TruncationReason.NONE : previewState.getTruncationReason();
         int truncatedCount = previewState == null ? 0 : previewState.getTruncatedCount();
@@ -231,7 +232,7 @@ public final class ChainPreviewPresentationProjection {
             previewCompleted,
             scannedCount,
             matchedCount,
-            matchedCount,
+            sceneSubmittedCount,
             executedCount,
             truncationReason,
             truncatedCount,

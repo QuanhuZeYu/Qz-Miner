@@ -6,6 +6,8 @@ import club.heiqi.qz_miner.parallel.ParallelTickControl;
 final class TraversalTarget {
     private final boolean recheckFilter;
     private ChainTarget target;
+    private ChainTarget pinned;
+    private RuleReadContext reads;
     private Phase phase = Phase.READ_FRONTIER;
 
     TraversalTarget(boolean recheckFilter) {
@@ -29,6 +31,11 @@ final class TraversalTarget {
     }
 
     void clear() {
+        if (pinned != null) {
+            reads.release(pinned);
+            pinned = null;
+            reads = null;
+        }
         target = null;
         phase = Phase.READ_FRONTIER;
     }
@@ -56,6 +63,18 @@ final class TraversalTarget {
     }
 
     private TraversalStepResult readFrontier(ChainSearchContext context, ParallelTickControl control) {
+        if (pinned == null) {
+            ChainTarget next = context.getCurrentFrontier().peek();
+            if (next != null) {
+                RuleReadContext owner = context.getRuleReads();
+                if (!owner.pin(next)) {
+                    return PlanningCandidateGate.yieldOrTerminate(control);
+                }
+                pinned = next;
+                reads = owner;
+            }
+            context.getRuleReads().prefetch(context.getCurrentFrontier(), RuleReadContext.LOOKAHEAD_TARGETS);
+        }
         PlanningCandidateGate.CommitResult result =
                 context.tryCommitPlanningCandidate(control, context.getCurrentFrontier().peek());
         TraversalStepResult stopped = PlanningCandidateGate.commitStep(result, control);

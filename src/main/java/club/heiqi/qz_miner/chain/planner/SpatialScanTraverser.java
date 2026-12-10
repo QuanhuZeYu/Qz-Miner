@@ -2,7 +2,7 @@ package club.heiqi.qz_miner.chain.planner;
 
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 
-/** 空间遍历统一驱动：一批装填后逐目标终裁，拒绝目标不影响后续空间范围。 */
+/** 空间遍历统一驱动：小窗装填与终裁交替，拒绝目标不影响后续空间范围。 */
 abstract class SpatialScanTraverser implements BudgetedChainTraverser {
     private final TraversalTarget target = new TraversalTarget(false);
 
@@ -36,7 +36,11 @@ abstract class SpatialScanTraverser implements BudgetedChainTraverser {
         if (target.isEmpty() && context.getCurrentFrontier().isEmpty()) {
             TraversalStepResult result = enqueueNextBatch(context, control);
             if (result != TraversalStepResult.CONTINUE) {
-                return result;
+                boolean canDrain = result == TraversalStepResult.YIELDED && !control.shouldYield()
+                        && !control.isCancelRequested() && !context.getCurrentFrontier().isEmpty();
+                if (!canDrain) {
+                    return result;
+                }
             }
             if (context.getCurrentFrontier().isEmpty()) {
                 return hasMoreWork(context) ? TraversalStepResult.CONTINUE : TraversalStepResult.COMPLETED;

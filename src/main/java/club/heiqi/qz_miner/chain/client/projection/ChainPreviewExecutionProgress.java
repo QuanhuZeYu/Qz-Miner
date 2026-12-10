@@ -1,7 +1,6 @@
 package club.heiqi.qz_miner.chain.client.projection;
 
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.Set;
 import java.util.UUID;
 
@@ -59,7 +58,8 @@ public final class ChainPreviewExecutionProgress {
     private long windowLifecycleEpoch = Long.MIN_VALUE;
     private int windowGeneration = Integer.MIN_VALUE;
     private ChainPreviewState windowState;
-    private Iterator<ChainTarget> passIterator;
+    private int passSequence;
+    private int passHighWatermark = -1;
     /** 回调实到次数（测试/诊断：用于证明订阅未重复累积）。 */
     private int observedEventCount;
 
@@ -129,7 +129,7 @@ public final class ChainPreviewExecutionProgress {
             boolean enabled, UUID playerUUID) {
         int generation = state == null ? Integer.MIN_VALUE : state.getGeneration();
         if (windowWorldIdentity != worldIdentity || windowLifecycleEpoch != lifecycleEpoch
-                || windowGeneration != generation) {
+                || windowGeneration != generation || windowState != state) {
             resetWindow();
             windowWorldIdentity = worldIdentity;
             windowLifecycleEpoch = lifecycleEpoch;
@@ -147,34 +147,46 @@ public final class ChainPreviewExecutionProgress {
         return executedCount;
     }
 
-    /** 按预算推进一个采样 pass：预算耗尽即停，下一 tick 接着扫（pass 结束后重新捕获快照）。 */
+    /** 每轮冻结独立水位，按页推进游标；本轮结束后下一 tick 再从头采样。 */
     private void scan(WorldProbe probe, UUID playerUUID, int generation) {
         int budget = SAMPLE_BUDGET_PER_TICK;
         while (budget > 0) {
-            if (passIterator == null) {
-                ChainPreviewState state = windowState;
-                if (state == null) {
-                    return;
-                }
-                passIterator = state.captureRenderSnapshot().getTargets().iterator();
-            }
-            if (!passIterator.hasNext()) {
-                passIterator = null;
+            ChainPreviewState state = windowState;
+            if (state == null) {
                 return;
             }
-            ChainTarget target = passIterator.next();
-            budget--;
-            if (target == null) {
-                continue;
+            int batchSize = Math.min(budget, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+            if (passHighWatermark >= 0) {
+                batchSize = Math.min(batchSize, passHighWatermark - passSequence);
             }
-            if (!probe.isDestroyed(target.getX(), target.getY(), target.getZ())) {
-                continue;
+            if (batchSize <= 0) {
+                resetPass();
+                return;
             }
-            // 已计入位置不再重复投递（纯流量优化；计数去重仍是唯一口径——事件可能尚未 drain）。
-            if (countedPositions.contains(packPosition(target.getX(), target.getY(), target.getZ()))) {
-                continue;
+            ChainPreviewState.TargetBatch batch = state.readTargets(generation, passSequence, batchSize);
+            if (batch == null || !batch.isActive()) {
+                resetPass();
+                return;
             }
-            publishObservation(target, playerUUID, generation, probe.getDimensionId());
+            if (passHighWatermark < 0) {
+                passHighWatermark = batch.getHighWatermark();
+            }
+            for (ChainPreviewState.TargetRecord record : batch.getRecords()) {
+                ChainTarget target = record.getTarget();
+                passSequence = record.getSequence() + 1;
+                budget--;
+                if (countedPositions.contains(packPosition(target.getX(), target.getY(), target.getZ()))) {
+                    continue;
+                }
+                if (!probe.isDestroyed(target.getX(), target.getY(), target.getZ())) {
+                    continue;
+                }
+                publishObservation(target, playerUUID, generation, probe.getDimensionId());
+            }
+            if (passSequence >= passHighWatermark) {
+                resetPass();
+                return;
+            }
         }
     }
 
@@ -209,7 +221,8 @@ public final class ChainPreviewExecutionProgress {
         }
         observedEventCount++;
         ChainPreviewState state = windowState;
-        if (state == null || !state.isActive() || state.getGeneration() != windowGeneration) {
+        if (state == null || !state.isActive() || state.getGeneration() != windowGeneration
+                || event.getGeneration() != windowGeneration) {
             return;
         }
         if (!state.containsPreviewTarget(new ChainTarget(event.getX(), event.getY(), event.getZ()))) {
@@ -242,6 +255,11 @@ public final class ChainPreviewExecutionProgress {
     private void clearCount() {
         executedCount = 0;
         countedPositions.clear();
-        passIterator = null;
+        resetPass();
+    }
+
+    private void resetPass() {
+        passSequence = 0;
+        passHighWatermark = -1;
     }
 }

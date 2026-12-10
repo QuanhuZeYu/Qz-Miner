@@ -24,6 +24,29 @@ final class ShellScan {
     private boolean hasCoordinate;
     private boolean active;
 
+    ShellScan() {}
+
+    private ShellScan(ShellScan source) {
+        depth = source.depth;
+        shellMinX = source.shellMinX;
+        shellMaxX = source.shellMaxX;
+        shellMinY = source.shellMinY;
+        shellMaxY = source.shellMaxY;
+        shellMinZ = source.shellMinZ;
+        shellMaxZ = source.shellMaxZ;
+        startY = source.startY;
+        startZ = source.startZ;
+        endX = source.endX;
+        endY = source.endY;
+        endZ = source.endZ;
+        x = source.x;
+        y = source.y;
+        z = source.z;
+        fullRow = source.fullRow;
+        hasCoordinate = source.hasCoordinate;
+        active = source.active;
+    }
+
     boolean isActive() {
         return active;
     }
@@ -65,16 +88,43 @@ final class ShellScan {
     }
 
     TraversalStepResult step(ChainSearchContext context, ParallelTickControl control) {
-        while (hasCoordinate) {
+        prefetch(context, control);
+        int committed = 0;
+        while (hasCoordinate && committed < RuleReadContext.LOOKAHEAD_TARGETS) {
             TraversalStepResult result = candidate.isPending()
                     ? commitPending(context, control) : discover(context, control);
             if (result != TraversalStepResult.CONTINUE) {
                 return result;
             }
+            if (!candidate.isPending()) {
+                committed++;
+            }
         }
-        context.setScanDepth(depth);
-        reset();
+        if (!hasCoordinate) {
+            // 小窗只交替生产与 drain；整壳游标提交完毕才推进 scanDepth。
+            context.setScanDepth(depth);
+            reset();
+        }
         return TraversalStepResult.CONTINUE;
+    }
+
+    private void prefetch(ChainSearchContext context, ParallelTickControl control) {
+        ShellScan lookahead = new ShellScan(this);
+        RuleReadContext reads = context.getRuleReads();
+        for (int count = 0; count < RuleReadContext.LOOKAHEAD_TARGETS && lookahead.hasCoordinate; count++) {
+            if (control.shouldYield() || control.isCancelRequested()) {
+                return;
+            }
+            if (reads.isSectionEmpty(lookahead.x, lookahead.y, lookahead.z)) {
+                lookahead.advancePastEmptySection();
+                continue;
+            }
+            ChainTarget next = new ChainTarget(lookahead.x, lookahead.y, lookahead.z);
+            if (!context.getVisited().contains(next)) {
+                reads.request(next);
+            }
+            lookahead.advance();
+        }
     }
 
     private TraversalStepResult commitPending(ChainSearchContext context, ParallelTickControl control) {

@@ -3,6 +3,8 @@ package club.heiqi.qz_miner.chain.client.render;
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
@@ -26,14 +28,26 @@ public final class ChainPreviewLegacyBackend implements ChainPreviewRenderBacken
 
     private static final int INITIAL_CAPACITY = 16 * 1024;
 
-    private int vao;
-    private int vbo;
-    private int cbo;
-    private int ebo;
-    private int vboCapacity;
-    private int cboCapacity;
-    private int eboCapacity;
-    private int indexCount;
+    /** 纯颜色事务的 front/back 页共享不变的几何缓冲，只替换颜色和 VAO。 */
+    private static final class Geometry {
+
+        private int vbo;
+        private int ebo;
+        private int references = 1;
+        private int vertexFloatCount;
+        private int indexCount;
+    }
+
+    private static final class LegacyPage implements PageResource {
+
+        private int vao;
+        private int cbo;
+        private int indexCount;
+        private Geometry geometry;
+    }
+
+    private final Set<LegacyPage> pages = new LinkedHashSet<LegacyPage>();
+    private LegacyPage compatibilityPage;
     private boolean initialized;
     private boolean initFailed;
     private String failureReason = "";
@@ -90,139 +104,112 @@ public final class ChainPreviewLegacyBackend implements ChainPreviewRenderBacken
 
     @Override
     public boolean ensureReady() {
-        if (initialized) {
-            return true;
-        }
         if (initFailed) {
             return false;
         }
-        try {
-            initializeGl();
-            initialized = true;
-            failureReason = "";
-            return true;
-        } catch (Throwable failure) {
-            initFailed = true;
-            failureReason = failure.getClass().getSimpleName() + ": " + String.valueOf(failure.getMessage());
-            releaseGlObjects();
-            return false;
-        }
-    }
-
-    /**
-     * 初始化中途失败时的静默释放（T8-D7）：句柄先清零，再尽力删除；
-     * 上下文失效时无法回收，交由 lifecycle dispose 兜底，不抛异常。
-     */
-    private void releaseGlObjects() {
-        int handleVao = vao;
-        int handleVbo = vbo;
-        int handleCbo = cbo;
-        int handleEbo = ebo;
-        int handleFadeTexture = fadeTexture;
-        vao = 0;
-        vbo = 0;
-        cbo = 0;
-        ebo = 0;
-        fadeTexture = 0;
-        fadeTexel = null;
-        fadeTextureHasImage = false;
-        vboCapacity = 0;
-        cboCapacity = 0;
-        eboCapacity = 0;
-        vertexStaging = null;
-        colorStaging = null;
-        indexStaging = null;
-        initialized = false;
-        try {
-            if (handleVao != 0) {
-                GL30.glDeleteVertexArrays(handleVao);
-            }
-            if (handleVbo != 0) {
-                GL15.glDeleteBuffers(handleVbo);
-            }
-            if (handleCbo != 0) {
-                GL15.glDeleteBuffers(handleCbo);
-            }
-            if (handleEbo != 0) {
-                GL15.glDeleteBuffers(handleEbo);
-            }
-            if (handleFadeTexture != 0) {
-                GL11.glDeleteTextures(handleFadeTexture);
-            }
-        } catch (Throwable ignored) {
-            // 上下文失效：句柄已清零，不再重复删除
-        }
+        // 能力由 WorldOverlayBackend 统一探测；页句柄延迟到 preparePage 才创建。
+        initialized = true;
+        return true;
     }
 
     @Override
+    public PageResource preparePage(ChainPreviewMesh mesh, PageResource previous, boolean topologyChanged) {
+        if (mesh == null || mesh.isEmpty() || !ensureReady()) {
+            return null;
+        }
+        LegacyPage old = previous instanceof LegacyPage ? (LegacyPage) previous : null;
+        boolean colorsOnly = !topologyChanged && old != null && pages.contains(old)
+            && old.geometry.indexCount == mesh.getIndexCount()
+            && old.geometry.vertexFloatCount == mesh.getVertexFloatCount();
+        LegacyPage page = new LegacyPage();
+        if (colorsOnly) {
+            page.geometry = old.geometry;
+            page.geometry.references++;
+        } else {
+            page.geometry = new Geometry();
+        }
+        pages.add(page);
+        int previousArrayBuffer = 0;
+        boolean arrayBufferCaptured = false;
+        try {
+            previousArrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+            arrayBufferCaptured = true;
+            page.vao = GL30.glGenVertexArrays();
+            page.cbo = GL15.glGenBuffers();
+            page.indexCount = mesh.getIndexCount();
+            GL30.glBindVertexArray(page.vao);
+            Geometry geometry = page.geometry;
+            if (!colorsOnly) {
+                geometry.vbo = GL15.glGenBuffers();
+                geometry.ebo = GL15.glGenBuffers();
+                geometry.vertexFloatCount = mesh.getVertexFloatCount();
+                geometry.indexCount = mesh.getIndexCount();
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, geometry.vbo);
+                // 页内继续 orphan 后从 offset 0 写入，颜色事务不重复上传位置和索引。
+                GL15.glBufferData(GL15.GL_ARRAY_BUFFER, calculateNewCapacity(geometry.vertexFloatCount * 4),
+                    GL15.GL_DYNAMIC_DRAW);
+                vertexStaging = prepareFloatBuffer(vertexStaging, mesh.vertexArray(), geometry.vertexFloatCount);
+                GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, vertexStaging);
+                GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, geometry.ebo);
+                GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, calculateNewCapacity(geometry.indexCount * 4),
+                    GL15.GL_DYNAMIC_DRAW);
+                indexStaging = prepareIntBuffer(indexStaging, mesh.indexArray(), geometry.indexCount);
+                GL15.glBufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, 0, indexStaging);
+            }
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.cbo);
+            int colorCount = mesh.getColorFloatCount();
+            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, calculateNewCapacity(colorCount * 4), GL15.GL_DYNAMIC_DRAW);
+            colorStaging = prepareFloatBuffer(colorStaging, mesh.colorArray(), colorCount);
+            GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, colorStaging);
+            bindVertexLayout(page);
+            return page;
+        } catch (Throwable failure) {
+            initFailed = true;
+            initialized = false;
+            failureReason = failure.getClass().getSimpleName() + ": " + String.valueOf(failure.getMessage());
+            releasePage(page);
+            return null;
+        } finally {
+            unbindVertexArrayQuietly(glAccess);
+            try {
+                if (arrayBufferCaptured) {
+                    GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, previousArrayBuffer);
+                }
+            } catch (Throwable ignored) {
+                // 上下文失效的上传已锁存失败，恢复交给外层帧围栏。
+            }
+        }
+    }
+
+    /** 旧单页入口只用于兼容，生产场景通过页句柄成组提交。 */
+    @Override
     public void uploadTopology(ChainPreviewMesh mesh) {
         if (mesh == null || mesh.isEmpty()) {
-            indexCount = 0;
+            if (compatibilityPage != null) {
+                compatibilityPage.indexCount = 0;
+            }
             return;
         }
-        if (!ensureReady()) {
-            return;
+        LegacyPage next = (LegacyPage) preparePage(mesh, null, true);
+        if (next != null) {
+            releasePage(compatibilityPage);
+            compatibilityPage = next;
         }
-
-        float[] vertices = mesh.vertexArray();
-        float[] colors = mesh.colorArray();
-        int[] indices = mesh.indexArray();
-        int vertexFloatCount = mesh.getVertexFloatCount();
-        int colorFloatCount = mesh.getColorFloatCount();
-        indexCount = mesh.getIndexCount();
-
-        GL30.glBindVertexArray(vao);
-
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
-        int requiredVboSize = vertexFloatCount * 4;
-        if (requiredVboSize > vboCapacity) {
-            vboCapacity = calculateNewCapacity(requiredVboSize);
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, vboCapacity, GL15.GL_DYNAMIC_DRAW);
-        }
-        vertexStaging = prepareFloatBuffer(vertexStaging, vertices, vertexFloatCount);
-        GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, vertexStaging);
-
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, cbo);
-        int requiredCboSize = colorFloatCount * 4;
-        if (requiredCboSize > cboCapacity) {
-            cboCapacity = calculateNewCapacity(requiredCboSize);
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, cboCapacity, GL15.GL_DYNAMIC_DRAW);
-        }
-        colorStaging = prepareFloatBuffer(colorStaging, colors, colorFloatCount);
-        GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, colorStaging);
-
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ebo);
-        int requiredEboSize = indexCount * 4;
-        if (requiredEboSize > eboCapacity) {
-            eboCapacity = calculateNewCapacity(requiredEboSize);
-            GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, eboCapacity, GL15.GL_DYNAMIC_DRAW);
-        }
-        indexStaging = prepareIntBuffer(indexStaging, indices, indexCount);
-        GL15.glBufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, 0, indexStaging);
-
-        // T48c-B：与 shader 后端对称，上传收尾解绑 VAO（帧围栏仍负责恢复进入前绑定）
-        unbindVertexArrayQuietly(glAccess);
     }
 
     @Override
     public boolean uploadColors(ChainPreviewMesh mesh) {
-        if (!initialized || indexCount <= 0 || mesh == null || mesh.isEmpty()
-                || mesh.getIndexCount() != indexCount) {
+        LegacyPage previous = compatibilityPage;
+        if (previous == null || mesh == null || mesh.isEmpty()
+                || mesh.getIndexCount() != previous.indexCount) {
             return false;
         }
-
-        float[] colors = mesh.colorArray();
-        int colorFloatCount = mesh.getColorFloatCount();
-        GL30.glBindVertexArray(vao);
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, cbo);
-        int requiredCboSize = colorFloatCount * 4;
-        if (requiredCboSize > cboCapacity) {
-            cboCapacity = calculateNewCapacity(requiredCboSize);
-            GL15.glBufferData(GL15.GL_ARRAY_BUFFER, cboCapacity, GL15.GL_DYNAMIC_DRAW);
+        LegacyPage next = (LegacyPage) preparePage(mesh, previous, false);
+        if (next == null) {
+            return false;
         }
-        colorStaging = prepareFloatBuffer(colorStaging, colors, colorFloatCount);
-        GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, 0, colorStaging);
-        unbindVertexArrayQuietly(glAccess);
+        releasePage(previous);
+        compatibilityPage = next;
         return true;
     }
 
@@ -232,7 +219,13 @@ public final class ChainPreviewLegacyBackend implements ChainPreviewRenderBacken
      */
     @Override
     public void draw(ChainPreviewDrawPlan plan) {
-        if (!initialized || indexCount <= 0 || plan == null) {
+        drawPage(compatibilityPage, plan);
+    }
+
+    @Override
+    public void drawPage(PageResource resource, ChainPreviewDrawPlan plan) {
+        LegacyPage page = resource instanceof LegacyPage ? (LegacyPage) resource : null;
+        if (!initialized || page == null || !pages.contains(page) || page.indexCount <= 0 || plan == null) {
             return;
         }
         int visibleIndexCount = plan.getVisibleIndexCount();
@@ -240,8 +233,8 @@ public final class ChainPreviewLegacyBackend implements ChainPreviewRenderBacken
             return;
         }
         int indexOffset = Math.max(0, plan.getIndexOffset());
-        if (indexOffset + visibleIndexCount > indexCount) {
-            visibleIndexCount = indexCount - indexOffset;
+        if (indexOffset + visibleIndexCount > page.indexCount) {
+            visibleIndexCount = page.indexCount - indexOffset;
             if (visibleIndexCount <= 0) {
                 return;
             }
@@ -254,6 +247,7 @@ public final class ChainPreviewLegacyBackend implements ChainPreviewRenderBacken
             // 无法安全读取纹理状态：降级为无过渡，不冒险改状态
             fadeRequested = textureFence.isActive();
         }
+        int previousArrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         try {
             if (fadeRequested) {
                 try {
@@ -264,11 +258,10 @@ public final class ChainPreviewLegacyBackend implements ChainPreviewRenderBacken
                         + ": " + String.valueOf(modulationFailure.getMessage());
                 }
             }
-            GL30.glBindVertexArray(vao);
+            GL30.glBindVertexArray(page.vao);
+            bindVertexLayout(page);
             GL20.glEnableVertexAttribArray(0);
             GL11.glEnableClientState(GL11.GL_COLOR_ARRAY);
-            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, cbo);
-            GL11.glColorPointer(4, GL11.GL_FLOAT, 0, 0);
             GL11.glDrawElements(
                 GL11.GL_QUADS,
                 visibleIndexCount,
@@ -277,96 +270,95 @@ public final class ChainPreviewLegacyBackend implements ChainPreviewRenderBacken
             GL11.glDisableClientState(GL11.GL_COLOR_ARRAY);
             GL20.glDisableVertexAttribArray(0);
         } finally {
-            if (textureFence != null) {
-                // T18-L1：GL_TEXTURE_BINDING_2D 不受 glPushAttrib 覆盖，必须显式恢复到进入前状态；
-                // enable 状态一并恢复，异常路径同样执行（finally）；配对逻辑见 ChainPreviewGlFences.Texture
-                textureFence.close();
+            unbindVertexArrayQuietly(glAccess);
+            try {
+                GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, previousArrayBuffer);
+            } finally {
+                if (textureFence != null) {
+                    // 纹理绑定与 enable 状态不依赖 buffer 恢复是否成功。
+                    textureFence.close();
+                }
             }
         }
     }
 
     @Override
     public void dispose() {
-        indexCount = 0;
-        int deletedVao = vao;
-        int deletedVbo = vbo;
-        int deletedCbo = cbo;
-        int deletedEbo = ebo;
+        while (!pages.isEmpty()) {
+            releasePage(pages.iterator().next());
+        }
+        compatibilityPage = null;
         int deletedFadeTexture = fadeTexture;
-        boolean release = initialized
-            || deletedVao != 0
-            || deletedVbo != 0
-            || deletedCbo != 0
-            || deletedEbo != 0
-            || deletedFadeTexture != 0;
-        vao = 0;
-        vbo = 0;
-        cbo = 0;
-        ebo = 0;
         fadeTexture = 0;
         fadeTexel = null;
         fadeTextureHasImage = false;
         fadeTextureUnavailable = false;
         fadeTextureFailure = "";
-        vboCapacity = 0;
-        cboCapacity = 0;
-        eboCapacity = 0;
         vertexStaging = null;
         colorStaging = null;
         indexStaging = null;
         initialized = false;
         initFailed = false;
         failureReason = "";
-        if (!release) {
+        if (deletedFadeTexture != 0) {
+            try {
+                GL11.glDeleteTextures(deletedFadeTexture);
+            } catch (Throwable ignored) {
+                // 上下文已经失效时只结束所属句柄的生命周期。
+            }
+        }
+    }
+
+    @Override
+    public void releasePage(PageResource resource) {
+        if (!(resource instanceof LegacyPage)) {
             return;
         }
-
+        LegacyPage page = (LegacyPage) resource;
+        if (!pages.remove(page)) {
+            return;
+        }
+        if (compatibilityPage == page) {
+            compatibilityPage = null;
+        }
+        Geometry geometry = page.geometry;
+        boolean deleteGeometry = --geometry.references == 0;
+        int deletedVbo = deleteGeometry ? geometry.vbo : 0;
+        int deletedEbo = deleteGeometry ? geometry.ebo : 0;
         ChainPreviewGlBindings.Access bindingAccess = ChainPreviewGlFences.bindingsQuietly(glAccess);
         ChainPreviewGlBindings previous = ChainPreviewGlFences.captureBindingsQuietly(bindingAccess);
         try {
             GL30.glBindVertexArray(0);
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
             GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0);
-            GL30.glDeleteVertexArrays(deletedVao);
-            GL15.glDeleteBuffers(deletedVbo);
-            GL15.glDeleteBuffers(deletedCbo);
-            GL15.glDeleteBuffers(deletedEbo);
-            if (deletedFadeTexture != 0) {
-                GL11.glDeleteTextures(deletedFadeTexture);
+            GL30.glDeleteVertexArrays(page.vao);
+            GL15.glDeleteBuffers(page.cbo);
+            if (deleteGeometry) {
+                GL15.glDeleteBuffers(deletedVbo);
+                GL15.glDeleteBuffers(deletedEbo);
             }
         } catch (Throwable ignored) {
-            // T8-D8：dispose 可能在帧围栏外调用（配置热切换），上下文失效不得逃逸渲染帧
+            // 页已从所有权集合移除，上下文失效不会导致重复删除。
         } finally {
-            // 恢复失败静默：句柄已清零，交由 lifecycle 兜底
             ChainPreviewGlFences.restoreBindingsQuietly(
-                previous == null
-                    ? null
-                    : previous.withoutDeleted(deletedVao, deletedVbo, deletedCbo, deletedEbo),
+                previous == null ? null : previous.withoutDeleted(page.vao, deletedVbo, page.cbo, deletedEbo),
                 bindingAccess);
         }
     }
 
     @Override
     public String describe() {
-        StringBuilder text = new StringBuilder("legacy{vao=").append(vao)
-            .append(", vbo=").append(vbo)
-            .append(", cbo=").append(cbo)
-            .append(", ebo=").append(ebo)
-            .append(", indexCount=").append(indexCount)
-            .append(", initialized=").append(initialized)
-            .append('}');
-        if (!failureReason.isEmpty()) {
-            text.append(" failure=").append(failureReason);
-        }
-        if (fadeTextureUnavailable) {
-            text.append(" fadeModulation=unavailable(").append(fadeTextureFailure).append(')');
-        }
-        return text.toString();
+        return ID + "{pages=" + pages.size()
+            + ", indexCount=" + getIndexCount()
+            + ", initialized=" + initialized
+            + ", failure=" + failureReason
+            + (fadeTextureUnavailable ? ", fadeModulation=unavailable(" + fadeTextureFailure + ")" : "")
+            + "}";
     }
 
-    /** @return 当前已上传的索引数量（诊断用） */
+    /** @return 旧单页入口的索引数量 */
     public int getIndexCount() {
-        return indexCount;
+        return compatibilityPage == null ? 0 : compatibilityPage.indexCount;
     }
 
     /**
@@ -455,28 +447,12 @@ public final class ChainPreviewLegacyBackend implements ChainPreviewRenderBacken
         }
     }
 
-    private void initializeGl() {
-        vao = GL30.glGenVertexArrays();
-        vbo = GL15.glGenBuffers();
-        cbo = GL15.glGenBuffers();
-        ebo = GL15.glGenBuffers();
-        vboCapacity = INITIAL_CAPACITY;
-        cboCapacity = INITIAL_CAPACITY;
-        eboCapacity = INITIAL_CAPACITY;
-
-        GL30.glBindVertexArray(vao);
-
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, vboCapacity, GL15.GL_DYNAMIC_DRAW);
+    private void bindVertexLayout(LegacyPage page) {
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.geometry.vbo);
         GL20.glVertexAttribPointer(0, 3, GL11.GL_FLOAT, false, 0, 0);
-        GL20.glEnableVertexAttribArray(0);
-
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, cbo);
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, cboCapacity, GL15.GL_DYNAMIC_DRAW);
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, page.cbo);
         GL11.glColorPointer(4, GL11.GL_FLOAT, 0, 0);
-
-        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, ebo);
-        GL15.glBufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, eboCapacity, GL15.GL_DYNAMIC_DRAW);
+        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, page.geometry.ebo);
     }
 
     /**

@@ -25,9 +25,9 @@ import club.heiqi.qz_miner.chain.planner.ChainTarget;
  * aAux 的布局由 ChainPreviewMesh 声明：appearOrder 与 semanticClass 归属最小 incident 目标，
  * tubeEdge 使用首写者；junction 先发射使当前槽位落在 0/1 与 AUX_UNDEFINED。非法类别保留几何并记降级计数。
  * LOD 以目标中心 alpha 和双阈值滞回决定包含集，剔除目标释放配额；滞回记忆满时清空。
- * LOD 包含集变化会压缩 appearOrder，动画生长窗口可能随修订跳变。</p>
+ * 参考构建保留历史顺序；生产流式代按唯一首次序号维护稳定的 appearOrder。</p>
  *
- * <p>代级会话按新增位置与邻域缓存可见段，装配仍遍历完整网格。
+ * <p>生产代持有单一增量拓扑，只编译受依赖传播影响的稳定空间页。
  * 峰值计数在构建线程采样，经 ChainPreviewScaleCounters 发布。
  * 所有缓存归构建线程，主线程通过请求位触发清理。</p>
  */
@@ -46,15 +46,15 @@ public class ChainPreviewMeshBuilder {
     private final Set<BlockPos> lodCulledPositions = new HashSet<BlockPos>();
     /** 主线程写入清理请求，构建线程消费并释放其自有集合。 */
     private final LodResetSignal lodHysteresisResetSignal = new LodResetSignal();
-    private static final float BASE_RED = 0.25F;
-    private static final float BASE_GREEN = 0.9F;
-    private static final float BASE_BLUE = 1.0F;
+    static final float BASE_RED = 0.25F;
+    static final float BASE_GREEN = 0.9F;
+    static final float BASE_BLUE = 1.0F;
     private static final float DEFAULT_BAR_THICKNESS = 0.045F;
     private static final float[] UNIT_CUBE_VERTICES = {
         0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
         0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0
     };
-    private static final int[] CUBOID_QUAD_INDICES = {
+    static final int[] CUBOID_QUAD_INDICES = {
         0, 1, 2, 3,
         5, 4, 7, 6,
         4, 5, 1, 0,
@@ -62,16 +62,16 @@ public class ChainPreviewMeshBuilder {
         4, 0, 3, 7,
         1, 5, 6, 2
     };
-    private static final int AXIS_X = 0;
-    private static final int AXIS_Y = 1;
-    private static final int AXIS_Z = 2;
+    static final int AXIS_X = 0;
+    static final int AXIS_Y = 1;
+    static final int AXIS_Z = 2;
     private static final int DIRECTION_X_NEGATIVE = 1;
     private static final int DIRECTION_X_POSITIVE = 1 << 1;
     private static final int DIRECTION_Y_NEGATIVE = 1 << 2;
     private static final int DIRECTION_Y_POSITIVE = 1 << 3;
     private static final int DIRECTION_Z_NEGATIVE = 1 << 4;
     private static final int DIRECTION_Z_POSITIVE = 1 << 5;
-    private static final int[] FACE_DIRECTIONS = {
+    static final int[] FACE_DIRECTIONS = {
         DIRECTION_Z_POSITIVE,
         DIRECTION_Z_NEGATIVE,
         DIRECTION_Y_NEGATIVE,
@@ -79,13 +79,13 @@ public class ChainPreviewMeshBuilder {
         DIRECTION_X_NEGATIVE,
         DIRECTION_X_POSITIVE
     };
-    private static final float[][] FACE_NORMALS = {
+    static final float[][] FACE_NORMALS = {
         {0.0F, 0.0F, 1.0F}, {0.0F, 0.0F, -1.0F},
         {0.0F, -1.0F, 0.0F}, {0.0F, 1.0F, 0.0F},
         {-1.0F, 0.0F, 0.0F}, {1.0F, 0.0F, 0.0F}
     };
     /** @return 面法线分量的归一化 byte 编码（±1 -> ±{@link ChainPreviewMesh#DIRECTION_UNIT}，0 -> 0）。 */
-    private static byte directionByte(float component) {
+    static byte directionByte(float component) {
         if (component > 0.0F) {
             return ChainPreviewMesh.DIRECTION_UNIT;
         }
@@ -137,13 +137,13 @@ public class ChainPreviewMeshBuilder {
         return 1.0F;
     }
 
-    private static final int[][] TUBE_FACES_BY_AXIS = {
+    static final int[][] TUBE_FACES_BY_AXIS = {
         {0, 1, 2, 3},
         {0, 1, 4, 5},
         {2, 3, 4, 5}
     };
     /** 空可见段（lod=auto 下被剔除槽位的占位；与 null「未计算」区分）。 */
-    private static final LineSegment[] NO_SEGMENTS = new LineSegment[0];
+    static final LineSegment[] NO_SEGMENTS = new LineSegment[0];
     private static final LineSegment[] COMPLETE_SEGMENTS = {
         new LineSegment(0, 1), new LineSegment(1, 2), new LineSegment(2, 3), new LineSegment(0, 3),
         new LineSegment(4, 5), new LineSegment(5, 6), new LineSegment(6, 7), new LineSegment(4, 7),
@@ -205,7 +205,7 @@ public class ChainPreviewMeshBuilder {
      * @param culledThisRevision 本轮实际仍被剔除的位置（供收尾裁剪记忆）
      * @return true = 本轮剔除该目标
      */
-    private static boolean decideLodCull(
+    static boolean decideLodCull(
             Set<BlockPos> memory, VisualParameters visuals, BlockPos position,
             Set<BlockPos> culledThisRevision) {
         boolean alreadyCulled = memory.contains(position);
@@ -215,7 +215,9 @@ public class ChainPreviewMeshBuilder {
                 memory.remove(position);
                 return false;
             }
-            culledThisRevision.add(position);
+            if (culledThisRevision != null) {
+                culledThisRevision.add(position);
+            }
             return true;
         }
         if (alpha > visuals.getLodMinAlpha()) {
@@ -226,7 +228,9 @@ public class ChainPreviewMeshBuilder {
             memory.clear();
         }
         memory.add(position);
-        culledThisRevision.add(position);
+        if (culledThisRevision != null) {
+            culledThisRevision.add(position);
+        }
         return true;
     }
 
@@ -296,7 +300,13 @@ public class ChainPreviewMeshBuilder {
         return reversed;
     }
 
-    /** 按时间序累积代级缓存，首目标作为稳定锚点，超过重锚距离时重建整代坐标。 */
+    /** 生产入口：目标流、增量拓扑和稳定空间页共属同一代。 */
+    public StreamingGeneration beginStreamingGeneration() {
+        return new StreamingGeneration(new ChainPreviewTopology(
+            new HashSet<BlockPos>(), new LodResetSignal()));
+    }
+
+    /** 参考兼容入口；生产缓存使用 {@link #beginStreamingGeneration()}。 */
     public GenerationSession beginGeneration() {
         return new GenerationSession(this, DEFAULT_REANCHOR_DISTANCE);
     }
@@ -382,6 +392,117 @@ public class ChainPreviewMeshBuilder {
     /** 单个安全边界的让出查询。 */
     public interface WorkGate {
         boolean shouldYield();
+    }
+
+    /** 构建线程拥有的生产代；append 只登记，所有派生工作由 update 的预算驱动。 */
+    public static final class StreamingGeneration {
+
+        private final ChainPreviewTopology topology;
+
+        private StreamingGeneration(ChainPreviewTopology topology) {
+            this.topology = topology;
+        }
+
+        public boolean append(ChainTarget target, int semanticClass, long sequence) {
+            return topology.append(target, semanticClass, sequence);
+        }
+
+        public StreamingUpdate beginUpdate(VisualParameters visuals, float barThickness) {
+            return beginUpdate(visuals, barThickness, true);
+        }
+
+        /** shader 只消费 uniform 颜色时，不因相机色差重编已有页；LOD 决策仍照常推进。 */
+        public StreamingUpdate beginUpdate(
+                VisualParameters visuals, float barThickness, boolean cpuColorsRequired) {
+            if (visuals == null) {
+                throw new IllegalArgumentException("visuals");
+            }
+            return new StreamingUpdate(topology.beginUpdate(
+                visuals.withBarThickness(barThickness), cpuColorsRequired));
+        }
+
+        public void dispose() {
+            topology.dispose();
+        }
+
+        public boolean isDisposed() {
+            return topology.isDisposed();
+        }
+
+        public int getGenerationTargetCount() {
+            return topology.getTargetCount();
+        }
+    }
+
+    /** 一次可恢复的局部拓扑事务；完成前不公开半编译页。 */
+    public static final class StreamingUpdate {
+
+        private final ChainPreviewTopology.Update update;
+
+        private StreamingUpdate(ChainPreviewTopology.Update update) {
+            this.update = update;
+        }
+
+        public boolean advance(WorkGate gate) {
+            return update.advance(gate == null ? NEVER_YIELD : gate);
+        }
+
+        public List<ChainPreviewSceneUpdate.Page> getChangedPages() {
+            return update.getChangedPages();
+        }
+
+        /** 最后已消费的首次序号（含）；空代为 -1，与 State 的不含末端游标相差 1。 */
+        public long getTargetSequence() {
+            return update.getTargetSequence();
+        }
+
+        public int getVisibleTargetCount() {
+            return update.getVisibleTargetCount();
+        }
+
+        public int getCulledTargetCount() {
+            return update.getCulledTargetCount();
+        }
+
+        public int getCacheEntryCount() {
+            return update.getCacheEntryCount();
+        }
+
+        public int getPageCount() {
+            return update.getPageCount();
+        }
+
+        public int getVertexCount() {
+            return update.getVertexCount();
+        }
+
+        public int getIndexCount() {
+            return update.getIndexCount();
+        }
+
+        public int getAuxByteCount() {
+            return update.getAuxByteCount();
+        }
+
+        public boolean isTruncated() {
+            return update.isTruncated();
+        }
+
+        public int getProcessedTargetCount() {
+            return update.getProcessedTargetCount();
+        }
+
+        public int getRecomputedTargetCount() {
+            return update.getRecomputedTargetCount();
+        }
+
+        public int getChangedPrimitiveCount() {
+            return update.getChangedPrimitiveCount();
+        }
+
+        public int getCompiledPageCount() {
+            return update.getCompiledPageCount();
+        }
     }
 
     public interface MeshBuildSession {
@@ -526,6 +647,24 @@ public class ChainPreviewMeshBuilder {
             return Math.min(1.0F, lodMinAlpha + LOD_EXIT_ALPHA_MARGIN);
         }
 
+        boolean sameColors(VisualParameters other) {
+            return other != null
+                && cameraX == other.cameraX && cameraY == other.cameraY && cameraZ == other.cameraZ
+                && fadeStart == other.fadeStart && fadeEnd == other.fadeEnd
+                && maxAlpha == other.maxAlpha && minAlpha == other.minAlpha
+                && faceShadingEnabled == other.faceShadingEnabled;
+        }
+
+        boolean sameLod(VisualParameters other) {
+            if (other == null || lodEnabled != other.lodEnabled) {
+                return false;
+            }
+            return !lodEnabled || (lodMinAlpha == other.lodMinAlpha
+                && cameraX == other.cameraX && cameraY == other.cameraY && cameraZ == other.cameraZ
+                && fadeStart == other.fadeStart && fadeEnd == other.fadeEnd
+                && maxAlpha == other.maxAlpha && minAlpha == other.minAlpha);
+        }
+
         float alphaFor(double centerX, double centerY, double centerZ) {
             double dx = centerX - cameraX;
             double dy = centerY - cameraY;
@@ -555,7 +694,7 @@ public class ChainPreviewMeshBuilder {
      * 快照收缩时释放整代缓存重建，新增目标超过重锚距离时迁移锚点。
      * appearOrder 以最早目标为零，语义类别与目标顺序一起保存。</p>
      *
-     * <p>RenderCache 在同代修订与相机刷新时复用会话，换代或生命周期结束时 dispose。
+     * <p>保留给既有参考验证，生产 RenderCache 使用 StreamingGeneration。
      * 会话数据归构建线程；跨线程 dispose 只写请求位，构建线程在后续入口消费并释放。</p>
      */
     public static final class GenerationSession {
@@ -1176,8 +1315,8 @@ public class ChainPreviewMeshBuilder {
             topology, visuals, fixedOrigin, lodCulledPositions, lodHysteresisResetSignal);
     }
 
-    /** 26 邻域偏移（增量缓存失效范围）。 */
-    private static final int[][] NEIGHBOR_OFFSETS = createNeighborOffsets();
+    /** 26 邻域只界定目标可见段的依赖，最终几何继续沿边、端点和位置属性传播。 */
+    static final int[][] NEIGHBOR_OFFSETS = createNeighborOffsets();
 
     private static int[][] createNeighborOffsets() {
         int[][] offsets = new int[26][];
@@ -1591,48 +1730,15 @@ public class ChainPreviewMeshBuilder {
         }
 
         private MeshVertexKey[] junctionCorners(GridPoint point) {
-            return cuboidCorners(
-                point.x, -1, point.x, 1,
-                point.y, -1, point.y, 1,
-                point.z, -1, point.z, 1);
+            return ChainPreviewMeshBuilder.junctionCorners(point);
         }
 
         private int[] junctionFaces(int mask) {
-            int count = 0;
-            for (int direction : FACE_DIRECTIONS) {
-                if ((mask & direction) == 0) {
-                    count++;
-                }
-            }
-            int[] faces = new int[count];
-            int cursor = 0;
-            for (int face = 0; face < FACE_DIRECTIONS.length; face++) {
-                if ((mask & FACE_DIRECTIONS[face]) == 0) {
-                    faces[cursor++] = face;
-                }
-            }
-            return faces;
+            return ChainPreviewMeshBuilder.junctionFaces(mask);
         }
 
         private MeshVertexKey[] tubeCorners(GridEdge edge) {
-            int startOffset = isJunction(edge.start) ? 1 : 0;
-            int endOffset = isJunction(edge.end) ? -1 : 0;
-            if (edge.axis == AXIS_X) {
-                return cuboidCorners(
-                    edge.start.x, startOffset, edge.end.x, endOffset,
-                    edge.start.y, -1, edge.start.y, 1,
-                    edge.start.z, -1, edge.start.z, 1);
-            }
-            if (edge.axis == AXIS_Y) {
-                return cuboidCorners(
-                    edge.start.x, -1, edge.start.x, 1,
-                    edge.start.y, startOffset, edge.end.y, endOffset,
-                    edge.start.z, -1, edge.start.z, 1);
-            }
-            return cuboidCorners(
-                edge.start.x, -1, edge.start.x, 1,
-                edge.start.y, -1, edge.start.y, 1,
-                edge.start.z, startOffset, edge.end.z, endOffset);
+            return ChainPreviewMeshBuilder.tubeCorners(edge, isJunction(edge.start), isJunction(edge.end));
         }
 
         private boolean isJunction(GridPoint point) {
@@ -1873,7 +1979,7 @@ public class ChainPreviewMeshBuilder {
         }
     }
 
-    private static LineSegment[] buildVisibleSegments(BlockPos position, Set<BlockPos> occupancy) {
+    static LineSegment[] buildVisibleSegments(BlockPos position, Set<BlockPos> occupancy) {
         Set<String> connections = new HashSet<String>();
         for (DirectionConfig direction : DIRECTION_CONFIGS) {
             if (occupancy.contains(position.offset(direction.offsetX, direction.offsetY, direction.offsetZ))) {
@@ -1919,7 +2025,7 @@ public class ChainPreviewMeshBuilder {
         }
     }
 
-    private static int positiveDirection(int axis) {
+    static int positiveDirection(int axis) {
         if (axis == AXIS_X) {
             return DIRECTION_X_POSITIVE;
         }
@@ -1929,7 +2035,7 @@ public class ChainPreviewMeshBuilder {
         return DIRECTION_Z_POSITIVE;
     }
 
-    private static int negativeDirection(int axis) {
+    static int negativeDirection(int axis) {
         if (axis == AXIS_X) {
             return DIRECTION_X_NEGATIVE;
         }
@@ -1939,13 +2045,13 @@ public class ChainPreviewMeshBuilder {
         return DIRECTION_Z_NEGATIVE;
     }
 
-    private static boolean isStraight(int mask) {
+    static boolean isStraight(int mask) {
         return mask == (DIRECTION_X_NEGATIVE | DIRECTION_X_POSITIVE)
             || mask == (DIRECTION_Y_NEGATIVE | DIRECTION_Y_POSITIVE)
             || mask == (DIRECTION_Z_NEGATIVE | DIRECTION_Z_POSITIVE);
     }
 
-    private static MeshVertexKey[] cuboidCorners(
+    static MeshVertexKey[] cuboidCorners(
             long minX, int minOffsetX, long maxX, int maxOffsetX,
             long minY, int minOffsetY, long maxY, int maxOffsetY,
             long minZ, int minOffsetZ, long maxZ, int maxOffsetZ) {
@@ -1961,7 +2067,52 @@ public class ChainPreviewMeshBuilder {
         };
     }
 
-    private static float localCoordinate(long coordinate, int thicknessOffset, int origin, float halfThickness) {
+    static MeshVertexKey[] junctionCorners(GridPoint point) {
+        return cuboidCorners(
+            point.x, -1, point.x, 1,
+            point.y, -1, point.y, 1,
+            point.z, -1, point.z, 1);
+    }
+
+    static int[] junctionFaces(int mask) {
+        int count = 0;
+        for (int direction : FACE_DIRECTIONS) {
+            if ((mask & direction) == 0) {
+                count++;
+            }
+        }
+        int[] faces = new int[count];
+        int cursor = 0;
+        for (int face = 0; face < FACE_DIRECTIONS.length; face++) {
+            if ((mask & FACE_DIRECTIONS[face]) == 0) {
+                faces[cursor++] = face;
+            }
+        }
+        return faces;
+    }
+
+    static MeshVertexKey[] tubeCorners(GridEdge edge, boolean startJunction, boolean endJunction) {
+        int startOffset = startJunction ? 1 : 0;
+        int endOffset = endJunction ? -1 : 0;
+        if (edge.axis == AXIS_X) {
+            return cuboidCorners(
+                edge.start.x, startOffset, edge.end.x, endOffset,
+                edge.start.y, -1, edge.start.y, 1,
+                edge.start.z, -1, edge.start.z, 1);
+        }
+        if (edge.axis == AXIS_Y) {
+            return cuboidCorners(
+                edge.start.x, -1, edge.start.x, 1,
+                edge.start.y, startOffset, edge.end.y, endOffset,
+                edge.start.z, -1, edge.start.z, 1);
+        }
+        return cuboidCorners(
+            edge.start.x, -1, edge.start.x, 1,
+            edge.start.y, -1, edge.start.y, 1,
+            edge.start.z, startOffset, edge.end.z, endOffset);
+    }
+
+    static float localCoordinate(long coordinate, int thicknessOffset, int origin, float halfThickness) {
         return (float) ((double) coordinate - origin + thicknessOffset * (double) halfThickness);
     }
 
@@ -2011,13 +2162,13 @@ public class ChainPreviewMeshBuilder {
         };
     }
 
-    private static final class GridPoint implements Comparable<GridPoint> {
+    static final class GridPoint implements Comparable<GridPoint> {
 
-        private final long x;
-        private final long y;
-        private final long z;
+        final long x;
+        final long y;
+        final long z;
 
-        private GridPoint(long x, long y, long z) {
+        GridPoint(long x, long y, long z) {
             this.x = x;
             this.y = y;
             this.z = z;
@@ -2058,14 +2209,14 @@ public class ChainPreviewMeshBuilder {
         }
     }
 
-    private static final class GridEdge {
+    static final class GridEdge {
 
-        private final GridPoint start;
-        private final GridPoint end;
-        private final int axis;
-        private final int appearOrder;
+        final GridPoint start;
+        final GridPoint end;
+        final int axis;
+        final int appearOrder;
 
-        private GridEdge(GridPoint first, GridPoint second, int appearOrder) {
+        GridEdge(GridPoint first, GridPoint second, int appearOrder) {
             if (first.compareTo(second) <= 0) {
                 start = first;
                 end = second;
@@ -2085,7 +2236,7 @@ public class ChainPreviewMeshBuilder {
             this.appearOrder = appearOrder;
         }
 
-        private static GridEdge from(BlockPos position, LineSegment segment, int appearOrder) {
+        static GridEdge from(BlockPos position, LineSegment segment, int appearOrder) {
             int firstOffset = segment.start * 3;
             int secondOffset = segment.end * 3;
             GridPoint first = new GridPoint(
@@ -2117,17 +2268,17 @@ public class ChainPreviewMeshBuilder {
         }
     }
 
-    private static final class MeshVertexKey {
+    static final class MeshVertexKey {
 
         /** 位置键约定：{@code face == POSITION_KEY_FACE} 表示「只按位置」的键（appearOrder 合并用）。 */
         private static final int POSITION_KEY_FACE = -1;
 
-        private final long x;
-        private final long y;
-        private final long z;
-        private final int offsetX;
-        private final int offsetY;
-        private final int offsetZ;
+        final long x;
+        final long y;
+        final long z;
+        final int offsetX;
+        final int offsetY;
+        final int offsetZ;
         /**
          * 所属面（0..5）或 {@link #POSITION_KEY_FACE}。
          *
@@ -2136,7 +2287,7 @@ public class ChainPreviewMeshBuilder {
          * 于是最小屏幕宽度与真描边的横向外扩恒等失效（实测 line(8) 的 176 个顶点方向全零）。
          * 分裂后每顶点只属一个面，方向即为该面法线。</p>
          */
-        private final int face;
+        final int face;
 
         /** 位置键构造（角点模板用）：face 取 {@link #POSITION_KEY_FACE}，真正绑面在 appendFace。 */
         private MeshVertexKey(long x, int offsetX, long y, int offsetY, long z, int offsetZ) {
@@ -2154,12 +2305,12 @@ public class ChainPreviewMeshBuilder {
         }
 
         /** @return 同一位置、指定面的键（顶点身份） */
-        private MeshVertexKey tiedToFace(int nextFace) {
+        MeshVertexKey tiedToFace(int nextFace) {
             return new MeshVertexKey(x, offsetX, y, offsetY, z, offsetZ, nextFace);
         }
 
         /** @return 同一位置的「仅按位置」键（appearOrder / semanticClass 合并用） */
-        private MeshVertexKey byPosition() {
+        MeshVertexKey byPosition() {
             return new MeshVertexKey(x, offsetX, y, offsetY, z, offsetZ, POSITION_KEY_FACE);
         }
 
@@ -2193,19 +2344,19 @@ public class ChainPreviewMeshBuilder {
         return (int) (value ^ (value >>> 32));
     }
 
-    private static final class BlockPos {
+    static final class BlockPos {
 
-        private final int x;
-        private final int y;
-        private final int z;
+        final int x;
+        final int y;
+        final int z;
 
-        private BlockPos(int x, int y, int z) {
+        BlockPos(int x, int y, int z) {
             this.x = x;
             this.y = y;
             this.z = z;
         }
 
-        private BlockPos offset(int offsetX, int offsetY, int offsetZ) {
+        BlockPos offset(int offsetX, int offsetY, int offsetZ) {
             long nextX = (long) x + offsetX;
             long nextY = (long) y + offsetY;
             long nextZ = (long) z + offsetZ;
@@ -2253,7 +2404,7 @@ public class ChainPreviewMeshBuilder {
         }
     }
 
-    private static final class LineSegment {
+    static final class LineSegment {
 
         private final int start;
         private final int end;
@@ -2418,8 +2569,16 @@ public class ChainPreviewMeshBuilder {
         return SEMANTIC_CLASS_FALLBACKS.get();
     }
 
+    static int normalizeStreamingSemanticClass(int semanticClass) {
+        int normalized = ChainPreviewSemanticClass.normalize(semanticClass);
+        if (normalized != semanticClass) {
+            SEMANTIC_CLASS_FALLBACKS.incrementAndGet();
+        }
+        return normalized;
+    }
+
     /** 主线程置位、构建线程消费的无锁请求位（volatile 布尔，不做同步块）。 */
-    private static final class LodResetSignal {
+    static final class LodResetSignal {
 
         private volatile boolean requested;
 
@@ -2428,7 +2587,7 @@ public class ChainPreviewMeshBuilder {
         }
 
         /** @return 本次是否消费到未处理的请求；消费即复位，重复置位幂等 */
-        private boolean consume() {
+        boolean consume() {
             if (!requested) {
                 return false;
             }

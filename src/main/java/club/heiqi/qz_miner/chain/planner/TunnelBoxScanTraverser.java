@@ -47,6 +47,7 @@ public class TunnelBoxScanTraverser extends SpatialScanTraverser {
     }
 
     private TraversalStepResult enqueueNextSlice(ChainSearchContext context, ParallelTickControl control) {
+        prefetchSlice(context);
         while (a <= 1) {
             TraversalStepResult result = candidate.isPending()
                     ? commitPending(context, control) : discover(context, control);
@@ -57,6 +58,22 @@ public class TunnelBoxScanTraverser extends SpatialScanTraverser {
         context.setScanDepth(depth + 1);
         active = false;
         return TraversalStepResult.CONTINUE;
+    }
+
+    private void prefetchSlice(ChainSearchContext context) {
+        ChainTarget origin = context.getOrigin();
+        for (int nextA = a; nextA <= 1; nextA++) {
+            int firstB = nextA == a ? b : -1;
+            for (int nextB = firstB; nextB <= 1; nextB++) {
+                ChainTarget next = new ChainTarget(
+                        origin.getX() + forward.getX() * depth + lateralA.getX() * nextA + lateralB.getX() * nextB,
+                        origin.getY() + forward.getY() * depth + lateralA.getY() * nextA + lateralB.getY() * nextB,
+                        origin.getZ() + forward.getZ() * depth + lateralA.getZ() * nextA + lateralB.getZ() * nextB);
+                if (!context.getVisited().contains(next)) {
+                    context.getRuleReads().request(next);
+                }
+            }
+        }
     }
 
     private TraversalStepResult commitPending(ChainSearchContext context, ParallelTickControl control) {

@@ -11,6 +11,7 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
     private int y;
     private int z;
     private ChainTarget currentTarget;
+    private RuleReadContext pinnedReads;
     private Phase phase;
     private boolean finished;
 
@@ -21,6 +22,7 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
 
     @Override
     public void seed(ChainSearchContext context) {
+        release();
         x = bounds.getMinX();
         y = bounds.getMinY();
         z = bounds.getMinZ();
@@ -41,7 +43,19 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
             if (context.getConfirmedCount() >= context.getMaxTargets()) return TraversalStepResult.COMPLETED;
             if (control.shouldYield()) return TraversalStepResult.YIELDED;
 
-            if (currentTarget == null) currentTarget = new ChainTarget(x, y, z);
+            if (currentTarget == null) {
+                currentTarget = new ChainTarget(x, y, z);
+            }
+            if (pinnedReads == null) {
+                RuleReadContext reads = context.getRuleReads();
+                if (!reads.isReady(currentTarget)) {
+                    prefetch(context);
+                }
+                if (!reads.pin(currentTarget)) {
+                    return yieldOrTerminate(control);
+                }
+                pinnedReads = reads;
+            }
             if (phase == Phase.COMMIT_CANDIDATE) {
                 PlanningCandidateGate.CommitResult result =
                         context.tryCommitPlanningCandidate(control, currentTarget);
@@ -87,6 +101,7 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
     }
 
     private void advance() {
+        release();
         currentTarget = null;
         phase = Phase.COMMIT_CANDIDATE;
         if (x != bounds.getMaxX()) {
@@ -100,6 +115,34 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
             z++;
         } else {
             finished = true;
+        }
+    }
+
+    private void release() {
+        if (pinnedReads != null) {
+            pinnedReads.release(currentTarget);
+            pinnedReads = null;
+        }
+    }
+
+    private void prefetch(ChainSearchContext context) {
+        int nextX = x;
+        int nextY = y;
+        int nextZ = z;
+        for (int count = 0; count < RuleReadContext.LOOKAHEAD_TARGETS; count++) {
+            context.getRuleReads().request(new ChainTarget(nextX, nextY, nextZ));
+            if (nextX != bounds.getMaxX()) {
+                nextX++;
+            } else if (nextY != bounds.getMaxY()) {
+                nextX = bounds.getMinX();
+                nextY++;
+            } else if (nextZ != bounds.getMaxZ()) {
+                nextX = bounds.getMinX();
+                nextY = bounds.getMinY();
+                nextZ++;
+            } else {
+                return;
+            }
         }
     }
 

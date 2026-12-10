@@ -193,7 +193,8 @@ public final class ChainSubModeBootstrap {
                 if (context == null || target == null) {
                     return false;
                 }
-                return CompatAdapters.cable().isCable(context.getWorld().getTileEntity(target.getX(), target.getY(), target.getZ()));
+                // worker 只消费主线程冻结的原 isCable 判定；缺少 cableId 不改变候选语义。
+                return context.getRuleReads().read(target).isCable();
             },
             null,
             (world, target, sampleTileEntity) -> CompatAdapters.cable().isCable(sampleTileEntity),

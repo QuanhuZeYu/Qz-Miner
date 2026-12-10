@@ -9,6 +9,9 @@ import club.heiqi.qz_miner.chain.client.ChainPreviewMesh;
  */
 public interface ChainPreviewRenderBackend {
 
+    /** 页只持有 GPU 几何资源，program、uniform 与上传 staging 由后端共享。 */
+    interface PageResource {}
+
     /** @return 稳定后端 id：legacy | shader */
     String id();
 
@@ -21,6 +24,22 @@ public interface ChainPreviewRenderBackend {
      * @return 可以继续上传 / 绘制时为 true
      */
     boolean ensureReady();
+
+    /** 帧公共输入只采样一次；不依赖帧缓存的后端无需动作。 */
+    default void beginFrame() {
+    }
+
+    /**
+     * 准备不可见的 back 页；旧页在提交前保持可画，失败返回 null。
+     * 纯颜色刷新可共享旧页的几何缓冲，不能原地改写仍在 front 的颜色。
+     */
+    PageResource preparePage(ChainPreviewMesh mesh, PageResource previous, boolean topologyChanged);
+
+    /** 在统一 pass 内绘制指定 front 页，矩阵换基由调用方完成。 */
+    void drawPage(PageResource page, ChainPreviewDrawPlan plan);
+
+    /** 在渲染线程释放不再被 front/back 引用的页，不释放共享 program。 */
+    void releasePage(PageResource page);
 
     /** 上传拓扑（顶点 / 颜色 / 索引）。 */
     void uploadTopology(ChainPreviewMesh mesh);

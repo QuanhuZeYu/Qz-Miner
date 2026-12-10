@@ -7,16 +7,35 @@ import club.heiqi.qz_miner.parallel.ParallelTickControl;
 /** 邻居或空间坐标的接纳事务；保存已读坐标，filter 恢复时不重读世界。 */
 final class TraversalCandidate {
     private ChainTarget pending;
+    private ChainTarget pinned;
+    private RuleReadContext reads;
 
     boolean isPending() {
         return pending != null;
     }
 
     void clear() {
+        release();
         pending = null;
     }
 
+    private void release() {
+        if (pinned != null) {
+            reads.release(pinned);
+            pinned = null;
+            reads = null;
+        }
+    }
+
     TraversalStepResult read(ChainSearchContext context, ParallelTickControl control, ChainTarget target) {
+        if (pinned == null && target != null) {
+            RuleReadContext owner = context.getRuleReads();
+            if (!owner.pin(target)) {
+                return PlanningCandidateGate.yieldOrTerminate(control);
+            }
+            pinned = target;
+            reads = owner;
+        }
         PlanningCandidateGate.CommitResult result = context.tryCommitPlanningCandidate(control, target);
         TraversalStepResult stopped = PlanningCandidateGate.commitStep(result, control);
         if (stopped != null) {
@@ -24,6 +43,7 @@ final class TraversalCandidate {
         }
         if (result == PlanningCandidateGate.CommitResult.AIR_COMMITTED) {
             context.getVisited().add(target);
+            release();
         } else {
             pending = target;
         }
@@ -41,6 +61,7 @@ final class TraversalCandidate {
         if (context.getVisited().add(committed) && result == PlanningCandidateGate.FilterResult.ACCEPTED) {
             frontier.add(committed);
         }
+        release();
         return TraversalStepResult.CONTINUE;
     }
 }

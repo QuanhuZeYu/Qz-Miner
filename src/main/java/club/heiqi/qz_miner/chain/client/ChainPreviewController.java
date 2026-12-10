@@ -8,15 +8,10 @@ import club.heiqi.qz_miner.chain.mode.ChainSubModeRegistry;
 import club.heiqi.qz_miner.chain.interaction.InteractionRayTrace;
 import club.heiqi.qz_miner.chain.planner.AxisAlignedTunnelDirection;
 import club.heiqi.qz_miner.chain.planner.BlockSeedSnapshot;
-import club.heiqi.qz_miner.chain.planner.ChainBlockMatcher;
 import club.heiqi.qz_miner.chain.planner.ChainPlanningRuntime;
 import club.heiqi.qz_miner.chain.planner.ChainPlanningRuntimeFactory;
-import club.heiqi.qz_miner.chain.planner.ChainSearchContext;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.chain.planner.MiningToolSnapshot;
-import club.heiqi.qz_miner.chain.planner.ChainTraversalSupport;
-import club.heiqi.qz_miner.chain.planner.BudgetedChainTraverser;
-import club.heiqi.qz_miner.chain.planner.TraversalStepResult;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import club.heiqi.qz_miner.chain.state.ChainRequest;
@@ -29,7 +24,6 @@ import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import club.heiqi.qz_miner.parallel.ParallelTickTask;
 import club.heiqi.qz_miner.parallel.ParallelTickStage;
 import club.heiqi.qz_miner.parallel.TickTimeBudget;
-import club.heiqi.qz_miner.chain.planner.RuleReadContext;
 import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
 import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
 import cpw.mods.fml.common.FMLCommonHandler;
@@ -53,9 +47,10 @@ public class ChainPreviewController {
     private final RemotePreviewRequest remotePreviewRequest = new RemotePreviewRequest();
     private volatile ChainTarget currentTarget;
     private ParallelTickSubscription previewTaskSubscription;
-    private RuleReadContext previewReads;
+    private volatile PreviewSession currentPreviewSession;
     private int specialPreviewRequestId;
     private int remotePreviewMaxTargets;
+    private int remotePreviewGeneration;
     private BlockSeedSnapshot previewSeedSnapshot;
     private World previewSeedWorld;
     private volatile int previewConcreteFace;
@@ -136,15 +131,15 @@ public class ChainPreviewController {
             return;
         }
 
-        if (previewReads != null && MyMod.parallelTickExecutor != null) {
-            TickTimeBudget budget = MyMod.parallelTickExecutor.currentTimeBudget(
-                    ParallelTickStage.CLIENT_POST);
-            if (budget != null) previewReads.prepare(budget::hasTimeLeft);
+        PreviewSession session = currentPreviewSession;
+        if (session != null && (session.world != world || session.player != player || session.hasFailed())) {
+            stopPreview();
         }
 
         if (checkRemotePreviewTimeout(System.nanoTime())) {
             return;
         }
+        preparePreviewSource();
 
         if (shouldLockCurrentPreview()) {
             if (currentTarget == null) {
@@ -224,7 +219,12 @@ public class ChainPreviewController {
             inputSettings,
             inputConfigRevision,
             inputObjectGroupRevision);
-        startPreview(world, target, concreteFace, selectedMode, selectedSubMode);
+        try {
+            startPreview(world, target, concreteFace, selectedMode, selectedSubMode);
+        } catch (RuntimeException | LinkageError failure) {
+            stopPreview();
+            MyMod.LOG.warn("[ChainPreview] Failed to start preview source; retrying on next tick", failure);
+        }
     }
 
     private void startPreview(
@@ -265,9 +265,6 @@ public class ChainPreviewController {
         final int semanticClass = remotePreviewPath
             ? ChainPreviewSemanticClass.REMOTE_PREDICTED
             : ChainPreviewSemanticClass.resolveLocal(selectedSubMode);
-        final int generation = previewState.begin(target, semanticClass);
-        MyMod.chainStateService.getClientState().setPreviewActive(true);
-
         final Block sampleBlock = seedSnapshot.getSampleBlock();
         final int sampleMeta = seedSnapshot.getSampleMeta();
         final TileEntity sampleTileEntity = seedSnapshot.getSampleTileEntity();
@@ -277,8 +274,13 @@ public class ChainPreviewController {
             currentServerChainMaxBlocks(), Config.clientPreviewMaxTargets, Config.clientPreviewMaxTargetsHardCap)
                 ? ChainPreviewState.TruncationReason.HARD_CAP
                 : ChainPreviewState.TruncationReason.MAX_TARGETS;
+        final int generation = previewState.begin(target, semanticClass, previewMaxTargets);
+        final PreviewSession session = new PreviewSession(previewState, generation, world, player, target,
+                previewConcreteFace, selectedMode, selectedSubMode, previewMaxTargets, limitReason);
+        currentPreviewSession = session;
+        MyMod.chainStateService.getClientState().setPreviewActive(true);
         if (!ChainSubModeRegistry.canStartPreview(selectedSubMode, world, target, sampleTileEntity)) {
-            previewState.setCompleted(generation, true);
+            session.complete();
             return;
         }
         if (remotePreviewPath) {
@@ -302,7 +304,7 @@ public class ChainPreviewController {
                     MyMod.chainStateService.getClientState().getAcceptedMiningToolPolicy(),
                     minecraft.currentScreen != null);
         }
-        final ChainSession previewSession = new ChainSession(new ChainRequest(
+        final ChainSession planningSession = new ChainSession(new ChainRequest(
             player.getUniqueID(),
             selectedMode,
             selectedSubMode,
@@ -315,103 +317,37 @@ public class ChainPreviewController {
         final ChainPlanningRuntime runtime = ChainPlanningRuntimeFactory.createForPreview(
             world,
             player,
-            previewSession,
+            planningSession,
             seedSnapshot,
             previewRadius,
             previewMaxTargets);
         if (runtime == null) {
-            previewState.setCompleted(generation, true);
+            session.complete();
             return;
         }
-        final ChainSearchContext searchContext = runtime.getSearchContext();
-        previewReads = searchContext.getRuleReads();
-        final BudgetedChainTraverser traverser = runtime.getTraverser();
-        final ChainBlockMatcher blockMatcher = runtime.getMatcher();
-        final int frozenConcreteFace = previewConcreteFace;
-
-        if (shouldProjectOriginBeforeTraversal(selectedSubMode) && runtime.getMainMatcher().matches(player, target)) {
-            if (!previewState.addPreviewTarget(generation, target)) {
-                searchContext.getRuleReads().close();
-                return;
-            }
-            searchContext.incrementConfirmedCount();
-            if (searchContext.getConfirmedCount() >= searchContext.getMaxTargets()) {
-                previewState.reportTruncation(
-                    generation, limitReason, 0, searchContext.getConfirmedCount());
-                previewState.setCompleted(generation, true);
-                searchContext.getRuleReads().close();
-                return;
-            }
-        }
-        traverser.seed(searchContext);
-
         try {
+            final PreviewSource source = PreviewSource.local(session, runtime, () -> isPreviewStillValid(session));
+            if (!session.attach(source)) {
+                return;
+            }
             previewTaskSubscription = MyMod.ensureParallelTickExecutor().registerClientPre(
                 "chain-preview-" + target.getX() + "-" + target.getY() + "-" + target.getZ(),
                 new ParallelTickTask() {
-                    @Override public ParallelTaskResult run(ParallelTickControl control) {
-                        try {
-                        if (control.isCancelRequested() || !isPreviewStillValid(
-                                generation, target, frozenConcreteFace, selectedMode, selectedSubMode)) {
-                            return ParallelTaskResult.TERMINATED;
-                        }
-
-                        if (control.shouldYield()) {
-                            return ParallelTaskResult.YIELDED;
-                        }
-
-                        TraversalStepResult traversalResult = ChainTraversalSupport.step(
-                            traverser,
-                            searchContext,
-                            control,
-                            matchedTarget -> !control.isCancelRequested()
-                                && isPreviewStillValid(
-                                    generation, target, frozenConcreteFace, selectedMode, selectedSubMode)
-                                && blockMatcher.matches(player, matchedTarget),
-                            matchedTarget -> {
-                                if (!control.isCancelRequested()
-                                        && isPreviewStillValid(
-                                            generation, target, frozenConcreteFace, selectedMode, selectedSubMode)) {
-                                    previewState.addPreviewTarget(generation, matchedTarget);
-                                }
-                        });
-                    if (traversalResult == TraversalStepResult.TERMINATED) {
-                        return ParallelTaskResult.TERMINATED;
+                    @Override
+                    public ParallelTaskResult run(ParallelTickControl control) {
+                        return source.run(control);
                     }
 
-                    if (control.isCancelRequested() || !isPreviewStillValid(
-                            generation, target, frozenConcreteFace, selectedMode, selectedSubMode)) {
-                        return ParallelTaskResult.TERMINATED;
+                    @Override
+                    public void cleanupAfterTermination() {
+                        session.release();
                     }
-
-                    previewState.incrementScannedCount(generation);
-                    boolean shouldContinue = traversalResult == TraversalStepResult.CONTINUE
-                        || traversalResult == TraversalStepResult.YIELDED;
-
-                    if (!shouldContinue) {
-                        if (searchContext.getConfirmedCount() >= searchContext.getMaxTargets()) {
-                            previewState.reportTruncation(
-                                generation, limitReason, 0, searchContext.getConfirmedCount());
-                        }
-                        previewState.setCompleted(generation, true);
-                        searchContext.getRuleReads().close();
-                    }
-
-                    if (shouldContinue && control.shouldYield()) {
-                        return ParallelTaskResult.YIELDED;
-                    }
-
-                    return ChainTraversalSupport.toParallelTaskResult(traversalResult);
-                    } catch (RuntimeException | LinkageError failure) {
-                        searchContext.getRuleReads().close();
-                        throw failure;
-                    }
-                }
-                @Override public void cleanupAfterTermination() { searchContext.getRuleReads().close(); }
                 });
-        } catch (RuntimeException failure) {
+        } catch (RuntimeException | LinkageError failure) {
+            runtime.getSearchContext().getRuleReads().close();
             if (previewState.getGeneration() == generation) {
                 resetPreview(true);
+                currentInputSnapshot = null;
             }
             MyMod.LOG.warn("[ChainPreview] Failed to register preview planner; retrying on next tick", failure);
             return;
@@ -427,6 +363,8 @@ public class ChainPreviewController {
             int previewRadius,
             int previewMaxTargets,
             int generation) {
+        MyMod.ensureParallelTickExecutor();
+        remotePreviewGeneration = generation;
         specialPreviewRequestId++;
         int requestId = specialPreviewRequestId;
         if (!ChainSubModeRegistry.requestRemotePreview(
@@ -448,6 +386,27 @@ public class ChainPreviewController {
             requestId);
     }
 
+    /** CLIENT_PRE 已沿 endStage 到达安全边界；主线程只准备下一小窗或导入远端一小批。 */
+    private void preparePreviewSource() {
+        PreviewSession session = currentPreviewSession;
+        if (session == null || !session.isOpen() || !isPreviewStillValid(session)
+                || MyMod.parallelTickExecutor == null) {
+            return;
+        }
+        PreviewSource source = session.getSource();
+        TickTimeBudget budget = MyMod.parallelTickExecutor.currentTimeBudget(ParallelTickStage.CLIENT_POST);
+        if (source == null || budget == null) {
+            return;
+        }
+        try {
+            source.prepare(budget::hasTimeLeft);
+        } catch (RuntimeException | LinkageError failure) {
+            session.fail();
+            clearPreviewActiveFlag();
+            MyMod.LOG.warn("[ChainPreview] Failed to prepare preview source; retrying on next tick", failure);
+        }
+    }
+
     /**
      * 远端预览超时检查：命中即按失败取消本代预览并记录原因。
      *
@@ -459,7 +418,7 @@ public class ChainPreviewController {
             return false;
         }
         return cancelRemotePreview(
-            previewState.getGeneration(), ChainPreviewState.CancelReason.REMOTE_TIMEOUT);
+            remotePreviewGeneration, ChainPreviewState.CancelReason.REMOTE_TIMEOUT);
     }
 
     /**
@@ -473,6 +432,12 @@ public class ChainPreviewController {
         if (!previewState.cancelPreview(generation, reason)) {
             return false;
         }
+        PreviewSession session = currentPreviewSession;
+        if (session != null && session.generation == generation) {
+            session.cancel();
+            session.release();
+        }
+        remotePreviewRequest.clear();
         clearPreviewActiveFlag();
         ChainTarget target = currentTarget;
         if (target != null) {
@@ -511,32 +476,20 @@ public class ChainPreviewController {
      * @param targets 服务端返回的雷坐标
      */
     public void applyLootGamesMinesweeperPreview(int requestId, ChainTarget origin, java.util.List<ChainTarget> targets) {
-        if (!remotePreviewRequest.accept(requestId)) {
+        PreviewSession session = currentPreviewSession;
+        if (session == null || !session.isOpen() || !isPreviewStillValid(session)
+                || origin == null || !session.origin.equals(origin)
+                || !ChainSubModeRegistry.usesRemotePreview(session.subMode)
+                || !remotePreviewRequest.accept(requestId)) {
             return;
         }
-        if (currentTarget == null
-            || !currentTarget.equals(origin)
-            || !previewState.isActive()) {
-            return;
-        }
-
-        int generation = previewState.getGeneration();
-        for (ChainTarget target : targets) {
-            if (!previewState.addPreviewTarget(generation, target)) {
-                return;
-            }
-        }
-        if (targets.size() >= remotePreviewMaxTargets) {
-            previewState.reportTruncation(
-                generation, ChainPreviewState.TruncationReason.REMOTE_LIMIT, 0, targets.size());
-        }
-        previewState.setCompleted(generation, true);
+        session.attach(PreviewSource.remote(session, targets, remotePreviewMaxTargets));
         MyMod.LOG.debug(
-            "[ChainPreview] Applied LootGames minesweeper preview for ({}, {}, {}) targets={} requestId={}",
+            "[ChainPreview] Queued LootGames minesweeper preview for ({}, {}, {}) targets={} requestId={}",
             origin.getX(),
             origin.getY(),
             origin.getZ(),
-            targets.size(),
+            targets == null ? 0 : targets.size(),
             requestId);
     }
 
@@ -599,22 +552,18 @@ public class ChainPreviewController {
             : MyMod.chainStateService.getClientState().getServerChainMaxBlocks();
     }
 
-    private boolean isPreviewStillValid(
-            int generation,
-            ChainTarget target,
-            int concreteFace,
-            ChainMode mode,
-            ChainSubMode subMode) {
+    private boolean isPreviewStillValid(PreviewSession session) {
         if (MyMod.chainStateService == null || !MyMod.chainStateService.getClientState().isChainKeyPressed()) {
             return false;
         }
-        if (previewState.getGeneration() != generation) {
+        Minecraft minecraft = Minecraft.getMinecraft();
+        if (session != currentPreviewSession || !session.matches(minecraft.theWorld, minecraft.thePlayer)) {
             return false;
         }
-        return target.equals(currentTarget)
-            && concreteFace == previewConcreteFace
-            && mode == previewMode
-            && subMode == previewSubMode;
+        return session.origin.equals(currentTarget)
+            && session.concreteFace == previewConcreteFace
+            && session.mode == previewMode
+            && session.subMode == previewSubMode;
     }
 
     /** 服务端活动阶段或本机成功破坏租约锁定当前种子，覆盖阶段投影抵达前的窗口。 */
@@ -651,14 +600,18 @@ public class ChainPreviewController {
 
     /** 取消旧 generation；生命周期/新目标同时释放 seed 租约和租约内去重身份。 */
     private void resetPreview(boolean clearSeedLease) {
+        PreviewSession previous = currentPreviewSession;
+        currentPreviewSession = null;
+        if (previous != null) {
+            previous.cancel();
+        }
         if (previewTaskSubscription != null) {
             previewTaskSubscription.unregister();
             previewTaskSubscription = null;
-        } else if (previewReads != null) {
+        } else if (previous != null) {
             // 尚未注册 worker 的提前返回仍由主线程释放；已注册任务沿终止清理钩子释放。
-            previewReads.close();
+            previous.release();
         }
-        previewReads = null;
 
         if (previewState.isActive() || currentTarget != null) {
             MyMod.LOG.debug("[ChainPreview] Stopped preview");
@@ -671,6 +624,8 @@ public class ChainPreviewController {
         previewSubMode = null;
         remotePreviewRequest.clear();
         specialPreviewRequestId++;
+        remotePreviewGeneration = 0;
+        remotePreviewMaxTargets = 0;
         if (clearSeedLease) {
             previewSeedSnapshot = null;
             previewSeedWorld = null;

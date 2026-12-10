@@ -5,15 +5,20 @@ import club.heiqi.qz_miner.parallel.ParallelTickControl;
 /** 邻接游标只定义拓扑；读取、filter、visited 与下一层入队在此统一提交。 */
 abstract class TraversalNeighbors {
     private final TraversalCandidate candidate = new TraversalCandidate();
+    private RuleReadContext centerReads;
     protected ChainTarget center;
 
     final void begin(ChainTarget source) {
+        clear();
         center = source;
-        candidate.clear();
         resetCursor();
     }
 
     final void clear() {
+        if (centerReads != null) {
+            centerReads.release(center);
+            centerReads = null;
+        }
         center = null;
         candidate.clear();
         resetCursor();
@@ -24,6 +29,7 @@ abstract class TraversalNeighbors {
         if (prepared != TraversalStepResult.CONTINUE) {
             return prepared;
         }
+        prefetchFrom(context, center, RuleReadContext.LOOKAHEAD_TARGETS);
         while (hasNext()) {
             TraversalStepResult stopped = TraversalBudget.observe(control);
             if (stopped != TraversalStepResult.CONTINUE) {
@@ -66,6 +72,31 @@ abstract class TraversalNeighbors {
 
     protected TraversalStepResult prepare(ChainSearchContext context, ParallelTickControl control) {
         return TraversalStepResult.CONTINUE;
+    }
+
+    /** 当前层只声明一个小批候选及其邻域，不改变 BFS 或连通拓扑。 */
+    final void prefetchFrontier(ChainSearchContext context) {
+        int centers = 0;
+        for (ChainTarget source : context.getCurrentFrontier()) {
+            if (centers++ >= 2) {
+                break;
+            }
+            context.getRuleReads().request(source);
+            prefetchFrom(context, source, RuleReadContext.LOOKAHEAD_TARGETS);
+        }
+    }
+
+    protected void prefetchFrom(ChainSearchContext context, ChainTarget source, int limit) {}
+
+    protected final boolean pinCenter(ChainSearchContext context) {
+        RuleReadContext owner = context.getRuleReads();
+        if (centerReads == null && center != null) {
+            if (!owner.pin(center)) {
+                return false;
+            }
+            centerReads = owner;
+        }
+        return owner.isReady(center);
     }
 
     protected boolean isExcluded(ChainSearchContext context, ChainTarget next) {

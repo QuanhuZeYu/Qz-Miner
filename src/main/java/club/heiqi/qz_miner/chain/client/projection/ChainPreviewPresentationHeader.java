@@ -8,7 +8,7 @@ import cpw.mods.fml.relauncher.SideOnly;
 
 /**
  * 预览表现的不可变标量快照，身份维度参与内容比较，目标集合由 ChainPreviewState 持有。
- * visibleCount 沿用 matchedCount，executedCount 取客户端世界采样及位置去重；
+ * 场景提交计数取 GPU 事务确认，不代表屏幕像素可见量；executedCount 取客户端世界采样及位置去重。
  * configRevision 取提交 epoch，serverRoundId 当前使用零占位，服务端换代由阶段投影表达。
  */
 @SideOnly(Side.CLIENT)
@@ -21,7 +21,7 @@ public final class ChainPreviewPresentationHeader {
     private final boolean previewCompleted;
     private final int scannedCount;
     private final int matchedCount;
-    private final int visibleCount;
+    private final int sceneSubmittedCount;
     private final int executedCount;
     private final ChainPreviewState.TruncationReason truncationReason;
     private final int truncatedCount;
@@ -56,7 +56,7 @@ public final class ChainPreviewPresentationHeader {
             boolean previewCompleted,
             int scannedCount,
             int matchedCount,
-            int visibleCount,
+            int sceneSubmittedCount,
             int executedCount,
             ChainPreviewState.TruncationReason truncationReason,
             int truncatedCount,
@@ -80,7 +80,7 @@ public final class ChainPreviewPresentationHeader {
         this.previewCompleted = previewCompleted;
         this.scannedCount = scannedCount;
         this.matchedCount = matchedCount;
-        this.visibleCount = visibleCount;
+        this.sceneSubmittedCount = sceneSubmittedCount;
         this.executedCount = executedCount;
         this.truncationReason = truncationReason == null
                 ? ChainPreviewState.TruncationReason.NONE : truncationReason;
@@ -137,9 +137,14 @@ public final class ChainPreviewPresentationHeader {
         return matchedCount;
     }
 
-    /** @return 可见目标数；仍与 matchedCount 同源（本类不臆造「可见」维度） */
+    /** @return 场景提交目标数；保留既有访问器名，不将 GPU 提交解释为像素可见。 */
     public int getVisibleCount() {
-        return visibleCount;
+        return sceneSubmittedCount;
+    }
+
+    /** @return 已经成功提交到当前 GPU 场景的目标数。 */
+    public int getSceneSubmittedCount() {
+        return sceneSubmittedCount;
     }
 
     /**
@@ -260,7 +265,7 @@ public final class ChainPreviewPresentationHeader {
             && previewCompleted == other.previewCompleted
             && scannedCount == other.scannedCount
             && matchedCount == other.matchedCount
-            && visibleCount == other.visibleCount
+            && sceneSubmittedCount == other.sceneSubmittedCount
             && executedCount == other.executedCount
             && truncatedCount == other.truncatedCount
             && totalCount == other.totalCount
@@ -289,7 +294,7 @@ public final class ChainPreviewPresentationHeader {
             previewCompleted,
             scannedCount,
             matchedCount,
-            visibleCount,
+            sceneSubmittedCount,
             executedCount,
             truncationReason,
             truncatedCount,
@@ -326,7 +331,7 @@ public final class ChainPreviewPresentationHeader {
         result = 31 * result + (previewCompleted ? 1 : 0);
         result = 31 * result + scannedCount;
         result = 31 * result + matchedCount;
-        result = 31 * result + visibleCount;
+        result = 31 * result + sceneSubmittedCount;
         result = 31 * result + executedCount;
         result = 31 * result + truncationReason.hashCode();
         result = 31 * result + truncatedCount;
@@ -355,7 +360,7 @@ public final class ChainPreviewPresentationHeader {
             + ", completed=" + previewCompleted
             + ", scanned=" + scannedCount
             + ", matched=" + matchedCount
-            + ", visible=" + visibleCount
+            + ", sceneSubmitted=" + sceneSubmittedCount
             + ", executed=" + executedCount
             + ", truncated=" + truncationReason + "/" + truncatedCount
             + ", total=" + totalCount
