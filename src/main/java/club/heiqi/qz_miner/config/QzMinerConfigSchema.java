@@ -8,6 +8,7 @@ import java.util.Map;
 import club.heiqi.uilib.ui.config.ConfigCodec;
 import club.heiqi.uilib.ui.config.ConfigCodecs;
 import club.heiqi.uilib.ui.config.ConfigKey;
+import club.heiqi.uilib.ui.config.ConfigNumberRange;
 import club.heiqi.uilib.ui.config.ConfigSchema;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.toolswap.MiningToolMode;
@@ -18,6 +19,8 @@ public final class QzMinerConfigSchema {
 
     private static final Map<ConfigKey<?>, List<String>> CHOICES =
             new java.util.LinkedHashMap<ConfigKey<?>, List<String>>();
+    private static final Map<ConfigKey<?>, ConfigNumberRange> NUMBERS =
+            new java.util.LinkedHashMap<ConfigKey<?>, ConfigNumberRange>();
 
     private static final ConfigCodec<Map<String, Object>> OBJECT_GROUP_CODEC =
             ConfigCodecs.<Map<String, Object>>object()
@@ -301,8 +304,19 @@ public final class QzMinerConfigSchema {
 
     private static ConfigKey<Double> number(String path, double value, double min, double max, boolean integer) {
         // 旧 number 写成 32.0；INTEGER codec 会拒绝该 YAML，所以保留 DOUBLE 并精确检查整数。
-        return new ConfigKey<Double>(path, ConfigCodecs.DOUBLE, value,
-                number -> number >= min && number <= max && (!integer || number == Math.rint(number)));
+        ConfigNumberRange range = new ConfigNumberRange(min, max, integer);
+        ConfigKey<Double> key = new ConfigKey<Double>(path, ConfigCodecs.DOUBLE, value, range);
+        NUMBERS.put(key, range);
+        return key;
+    }
+
+    /** 编辑和正式校验共用数值域，避免页面复制边界。 */
+    public static ConfigNumberRange numberRange(ConfigKey<?> key) {
+        return NUMBERS.get(key);
+    }
+
+    public static boolean color(ConfigKey<?> key) {
+        return NUMBERS.containsKey(key) && key.name().startsWith("client.clientPreviewColor");
     }
 
     /** 页面从类型键声明读取合法选择域。 */

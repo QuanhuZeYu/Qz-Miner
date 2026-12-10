@@ -6,6 +6,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import club.heiqi.qz_miner.config.CommittedSnapshot;
 import club.heiqi.qz_miner.config.ConfigBootstrap;
+import club.heiqi.uilib.ui.config.ConfigDocument;
 
 /** 队首回所属 UI 线程确认准入；后台只执行已准入候选的原事务，迟到完成只属于原页面。 */
 public final class MinerSettingsSave implements AutoCloseable {
@@ -56,9 +57,13 @@ public final class MinerSettingsSave implements AutoCloseable {
         }
         try {
             // 准入是资格冻结点；此后原 CAS/原子落盘不增加回滚、重试或强行取消。
+            ConfigDocument baseline = draft.baseline();
             io.execute(() -> {
                 Result result;
-                try { result = new Result(ConfigBootstrap.commit(draft.baseline(), validated.updates), null); }
+                try {
+                    ConfigBootstrap.CommittedDocument committed = ConfigBootstrap.commitDocument(baseline, validated.updates);
+                    result = new Result(committed.committed, committed.document, null);
+                }
                 catch (Exception failure) { result = new Result(null, failure.getMessage()); }
                 final Result completed = result;
                 ui.execute(() -> finish(completed, completion));
@@ -76,8 +81,16 @@ public final class MinerSettingsSave implements AutoCloseable {
 
     public static final class Result {
         public final CommittedSnapshot committed;
+        public final ConfigDocument document;
         public final String error;
-        Result(CommittedSnapshot committed, String error) { this.committed = committed; this.error = error; }
+        Result(CommittedSnapshot committed, String error) {
+            this(committed, null, error);
+        }
+        Result(CommittedSnapshot committed, ConfigDocument document, String error) {
+            this.committed = committed;
+            this.document = document;
+            this.error = error;
+        }
         public boolean success() { return committed != null; }
     }
 }

@@ -9,28 +9,30 @@ import java.util.function.Function;
 
 import club.heiqi.qz_miner.config.QzMinerConfigSchema;
 import club.heiqi.uilib.ui.config.ConfigKey;
+import club.heiqi.uilib.ui.config.ConfigNumberRange;
 import club.heiqi.uilib.ui.reactive.ReadableSignal;
 import club.heiqi.uilib.ui.reactive.ReactiveDomain;
 import club.heiqi.uilib.ui.reactive.Signal;
 import club.heiqi.uilib.ui.scene.control.SceneAppearance.Role;
-import club.heiqi.uilib.ui.scene.control.SceneIconButton;
 import club.heiqi.uilib.ui.scene.control.SceneCommand;
 import club.heiqi.uilib.ui.scene.control.SceneDialog;
-import club.heiqi.uilib.ui.scene.control.SceneLabel;
+import club.heiqi.uilib.ui.scene.control.SceneIconButton;
 import club.heiqi.uilib.ui.scene.control.SceneSelect;
 import club.heiqi.uilib.ui.scene.host.ScenePage;
 import club.heiqi.uilib.ui.scene.host.ScenePageContext;
-import club.heiqi.uilib.ui.scene.layout.Size;
 import club.heiqi.uilib.ui.scene.layout.SceneLayouts;
+import club.heiqi.uilib.ui.scene.layout.Size;
 import club.heiqi.uilib.ui.scene.node.SceneNode;
 import club.heiqi.uilib.ui.scene.runtime.NodeBinding;
+import club.heiqi.uilib.ui.settings.SettingsColors;
 import club.heiqi.uilib.ui.settings.SettingsFields;
+import club.heiqi.uilib.ui.settings.SettingsNavigation;
 import club.heiqi.uilib.ui.settings.SettingsTemplate;
 
-/** 通用模板只提供工作台；草稿、权限、保存和离开选择由 Miner 负责。 */
+/** 页面投影业务草稿；通用字段、焦点和分类导航归 UILib。 */
 public final class MinerSettingsPage implements ScenePage {
     private final ReactiveDomain domain;
-    private final MinerSettingsDraft draft;
+    final MinerSettingsDraft draft;
     private final MinerSettingsSave saver;
     private final Function<String, String> translate;
     private final Function<ConfigKey<?>, String> serverFact;
@@ -38,7 +40,8 @@ public final class MinerSettingsPage implements ScenePage {
     private final Runnable reload;
     private final Runnable editHud;
     private final Signal<String> locale;
-    private final Signal<Map<String, String>> errors;
+    private final Signal<Long> resources;
+    final Signal<Map<String, String>> errors;
     private final Signal<Map<ConfigKey<?>, String>> serverFacts;
     private final Signal<Boolean> busy;
     private final Signal<Boolean> active;
@@ -46,10 +49,20 @@ public final class MinerSettingsPage implements ScenePage {
     private final Signal<String> notice;
     private final Signal<String> miningToolStatus;
     private final Signal<Boolean> confirm;
-    private final Map<ConfigKey<?>, Signal<?>> values = new LinkedHashMap<ConfigKey<?>, Signal<?>>();
+    final Signal<Integer> revision;
+    final Signal<String> query;
+    final Signal<Boolean> modifiedOnly;
+    final Signal<Boolean> errorsOnly;
+    final Signal<Boolean> searchOpen;
+    final Map<ConfigKey<?>, SceneNode> fields = new LinkedHashMap<ConfigKey<?>, SceneNode>();
+    private final SettingsNavigation navigation;
+    private String initialSection = "mining";
     private Runnable leave;
-    private ScenePageContext context;
-    private MinerSettingsAppearance appearance;
+    ScenePageContext context;
+    MinerSettingsAppearance appearance;
+    private MinerObjectGroupsEditor objects;
+    private MinerStringListEditor toolPool;
+    private MinerStringListEditor toolPriority;
 
     public MinerSettingsPage(ReactiveDomain domain, MinerSettingsDraft draft, MinerSettingsSave saver,
             Function<String, String> translate, Function<ConfigKey<?>, String> serverFact,
@@ -63,57 +76,113 @@ public final class MinerSettingsPage implements ScenePage {
         this.reload = reload;
         this.editHud = editHud;
         locale = domain.signal("");
+        resources = domain.signal(0L);
         errors = domain.signal(Collections.<String, String>emptyMap());
         serverFacts = domain.signal(Collections.<ConfigKey<?>, String>emptyMap());
-        refreshServerFacts();
         busy = domain.signal(false);
         active = domain.signal(true);
-        dirty = domain.signal(false);
+        dirty = domain.signal(draft.dirty());
         notice = domain.signal("");
         miningToolStatus = domain.signal("");
         confirm = domain.signal(false);
+        revision = domain.signal(0);
+        query = domain.signal("");
+        modifiedOnly = domain.signal(false);
+        errorsOnly = domain.signal(false);
+        searchOpen = domain.signal(false);
+        navigation = new SettingsNavigation(domain);
+        refreshServerFacts();
     }
 
-    public void locale(String language) { locale.set(language); }
-    public void miningToolStatus(String status) { miningToolStatus.set(status); }
+    void restore(MinerSettingsWorkspace workspace) {
+        query.set(workspace.query);
+        modifiedOnly.set(workspace.modifiedOnly);
+        errorsOnly.set(workspace.errorsOnly);
+        searchOpen.set(workspace.searchOpen);
+        initialSection = workspace.section;
+    }
+
+    void remember(MinerSettingsWorkspace workspace) {
+        workspace.query = query.get();
+        workspace.modifiedOnly = modifiedOnly.get();
+        workspace.errorsOnly = errorsOnly.get();
+        workspace.searchOpen = searchOpen.get();
+        workspace.section = navigation.selected().get();
+    }
+
+    public void locale(String language) {
+        locale.set(language);
+    }
+
+    public void locale(String language, long resourceRevision) {
+        locale(language);
+        resources.set(resourceRevision);
+    }
+
+    public void miningToolStatus(String status) {
+        miningToolStatus.set(status);
+    }
+
     public void refreshServerFacts() {
-        if (draft.access() != MinerSettingsAccess.REMOTE) return;
+        if (draft.access() != MinerSettingsAccess.REMOTE) {
+            return;
+        }
         Map<ConfigKey<?>, String> facts = new LinkedHashMap<ConfigKey<?>, String>();
         for (ConfigKey<?> key : QzMinerConfigSchema.SCHEMA.keys()) {
-            if (MinerSettingsAccess.serverControlled(key)) facts.put(key, serverFact.apply(key));
+            if (MinerSettingsAccess.serverControlled(key)) {
+                facts.put(key, serverFact.apply(key));
+            }
         }
         serverFacts.set(Collections.unmodifiableMap(facts));
     }
+
     public void active(boolean current) {
         active.set(current);
-        if (!current) notice.set(text("settings.qz_miner.context_changed").get());
+        if (!current) {
+            notice.set(text("settings.qz_miner.context_changed").get());
+        }
     }
 
-    @Override public void build(ScenePageContext context) { context.mountOwned(create(context)); }
+    @Override public void build(ScenePageContext context) {
+        context.mountOwned(create(context));
+    }
 
     public SceneNode create(ScenePageContext context) {
         this.context = context;
         context.own(saver);
         appearance = new MinerSettingsAppearance(context);
         SettingsTemplate template = new SettingsTemplate(text("settings.qz_miner.title"))
+                .navigation(navigation)
                 .description(text("settings.qz_miner.description"))
                 .labels(text("settings.qz_miner.close"), text("settings.qz_miner.sections"))
-                .notice(() -> !notice.get().isEmpty() ? notice.get() : busy.get() ? text("settings.qz_miner.saving").get()
-                        : dirty.get() ? text("settings.qz_miner.dirty").get() : text("settings.qz_miner.ready").get())
-                .section("mining", text("settings.qz_miner.mining"), text("settings.qz_miner.mining.help"), SceneIconButton.Symbol.SLIDERS, this::mining)
-                .section("preview", text("settings.qz_miner.preview"), text("settings.qz_miner.preview.help"), SceneIconButton.Symbol.MONITOR, this::preview)
-                .section("objects", text("config.qz_miner.object_group.editor.title"), text("settings.qz_miner.objects.help"), SceneIconButton.Symbol.FOLDER, c ->
-                        new MinerObjectGroupsEditor(c, draft, this::changed, errors, enabled(), this::text).create())
-                .section("server", text("settings.qz_miner.server"), text("settings.qz_miner.server.help"), SceneIconButton.Symbol.ARCHIVE, this::server)
-                .action(text("settings.qz_miner.save"), SceneCommand.of(() -> !busy.get() && dirty.get(),
-                        () -> save(back)), true)
-                .action(text("settings.qz_miner.reload"), SceneCommand.of(navigable(),
-                        () -> requestLeave(reload)), false)
+                .headerAction(text("settings.qz_miner.search.open"), SceneIconButton.Symbol.SEARCH,
+                        SceneCommand.of(navigable(), () -> searchOpen.set(!searchOpen.get())))
+                .notice(() -> !notice.get().isEmpty() ? notice.get() : busy.get()
+                        ? text("settings.qz_miner.saving").get() : dirty.get()
+                        ? text("settings.qz_miner.dirty").get() : text("settings.qz_miner.ready").get())
+                .section("mining", text("settings.qz_miner.mining"), text("settings.qz_miner.mining.help"),
+                        SceneIconButton.Symbol.SLIDERS, annotation("mining"), this::mining)
+                .section("preview", text("settings.qz_miner.preview"), text("settings.qz_miner.preview.help"),
+                        SceneIconButton.Symbol.MONITOR, annotation("preview"), this::preview)
+                .section("objects", text("config.qz_miner.object_group.editor.title"), text("settings.qz_miner.objects.help"),
+                        SceneIconButton.Symbol.FOLDER, annotation("objects"), this::objects)
+                .section("server", text("settings.qz_miner.server"), text("settings.qz_miner.server.help"),
+                        SceneIconButton.Symbol.ARCHIVE, annotation("server"), this::server)
+                .feedback(c -> new MinerSettingsSearch(this).create())
+                .action(text("settings.qz_miner.save.stay"),
+                        SceneCommand.of(() -> enabled().get() && dirty.get(), () -> save(null)), true)
+                .action(text("settings.qz_miner.save"), SceneCommand.of(enabled(), () -> save(back)), false)
+                .action(text("settings.qz_miner.reload"),
+                        SceneCommand.of(navigable(), () -> requestLeave(reload)), false)
                 .onClose(() -> requestLeave(back));
         SceneNode root = SceneLayouts.overlay().size(Size.fill(1), Size.fill(1)).own(appearance.scope);
         root.add(template.create(context));
+        navigation.select(initialSection);
         root.add(confirmDialog(context));
-        root.onEscape(() -> { requestLeave(back); return true; });
+        root.onEscape(() -> {
+            requestLeave(back);
+            return true;
+        });
         changed();
         return root;
     }
@@ -129,23 +198,25 @@ public final class MinerSettingsPage implements ScenePage {
         SceneNode tools = group("tools");
         tools.add(appearance.label(miningToolStatus, 0.9f, true));
         tools.add(field(QzMinerConfigSchema.MINING_TOOL_MODE));
-        tools.add(appearance.label(hint(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS), 0.9f, true));
-        tools.add(new MinerStringListEditor(c, stringList(draft.value(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS)),
-                next -> {
-                    draft.set(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS, next);
-                    changed();
-                }, enabled(), label(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS),
-                error("client.miningToolPoolSelectors"), this::text).create());
+        toolPool = listEditor(c, QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS);
+        tools.add(decorate(QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS, toolPool.create()));
         content.add(tools).add(appearance.line());
         SceneNode limits = group("tool_limits");
-        limits.add(appearance.label(() -> source(QzMinerConfigSchema.AUTO_TOOL_SWAP_ENABLED), 0.84f, true));
         limits.add(field(QzMinerConfigSchema.AUTO_TOOL_SWAP_ENABLED));
         if (draft.access().canEdit(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS)) {
-            limits.add(new MinerStringListEditor(c, stringList(draft.value(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS)),
-                    next -> { draft.set(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS, next); changed(); },
-                    enabled(), text("settings.qz_miner.tools"), error("client.autoToolPrioritySelectors"), this::text).create());
-        } else limits.add(readOnly(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS));
+            toolPriority = listEditor(c, QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS);
+            limits.add(decorate(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS, toolPriority.create()));
+        } else {
+            limits.add(decorate(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS, readOnly(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS)));
+        }
         return content.add(limits);
+    }
+
+    private MinerStringListEditor listEditor(ScenePageContext c, ConfigKey<List<String>> key) {
+        return new MinerStringListEditor(c, () -> {
+            revision.get();
+            return draft.value(key) instanceof List ? stringList(draft.value(key)) : Collections.<String>emptyList();
+        }, next -> update(key, next), enabled(), label(key), error(key.name()), this::text, key::name, errors);
     }
 
     private SceneNode preview(ScenePageContext c) {
@@ -153,39 +224,43 @@ public final class MinerSettingsPage implements ScenePage {
         SceneNode preview = group("preview");
         for (ConfigKey<?> key : new ConfigKey<?>[] {QzMinerConfigSchema.CLIENT_ENABLE_PREVIEW_RENDER,
                 QzMinerConfigSchema.CLIENT_PREVIEW_MAX_RADIUS, QzMinerConfigSchema.CLIENT_PREVIEW_MAX_TARGETS,
-                QzMinerConfigSchema.CLIENT_PREVIEW_MAX_TARGETS_HARD_CAP}) preview.add(field(key));
+                QzMinerConfigSchema.CLIENT_PREVIEW_MAX_TARGETS_HARD_CAP}) {
+            preview.add(field(key));
+        }
         content.add(preview).add(appearance.line());
         SceneNode hud = group("hud");
-        hud.add(field(QzMinerConfigSchema.HUD_ENABLED));
-        hud.add(appearance.button(text("hud.qz_miner.edit_action.label"),
-                SceneCommand.of(enabled(), () -> requestLeave(editHud)), Role.OUTLINE));
-        for (ConfigKey<?> key : new ConfigKey<?>[] {QzMinerConfigSchema.CLIENT_PREVIEW_TRUNCATION_SIGNAL,
-                QzMinerConfigSchema.CLIENT_PREVIEW_EXECUTION_PROGRESS, QzMinerConfigSchema.CLIENT_PREVIEW_BACKEND_DIAGNOSTICS})
+        for (ConfigKey<?> key : new ConfigKey<?>[] {QzMinerConfigSchema.HUD_ENABLED, QzMinerConfigSchema.HUD_ANCHOR,
+                QzMinerConfigSchema.HUD_OFFSET_X, QzMinerConfigSchema.HUD_OFFSET_Y, QzMinerConfigSchema.HUD_SCALE}) {
             hud.add(field(key));
+        }
+        hud.add(appearance.button(text("hud.qz_miner.edit_action.label"), SceneCommand.of(enabled(), editHud), Role.OUTLINE));
+        for (ConfigKey<?> key : new ConfigKey<?>[] {QzMinerConfigSchema.CLIENT_PREVIEW_TRUNCATION_SIGNAL,
+                QzMinerConfigSchema.CLIENT_PREVIEW_EXECUTION_PROGRESS, QzMinerConfigSchema.CLIENT_PREVIEW_BACKEND_DIAGNOSTICS}) {
+            hud.add(field(key));
+        }
         content.add(hud).add(appearance.line());
         SceneNode visuals = group("visuals");
         for (ConfigKey<?> key : QzMinerConfigSchema.SCHEMA.keys()) {
-            String name = key.name();
-            if (name.startsWith("client.clientPreview") && key != QzMinerConfigSchema.CLIENT_PREVIEW_MAX_RADIUS
-                    && key != QzMinerConfigSchema.CLIENT_PREVIEW_MAX_TARGETS
-                    && key != QzMinerConfigSchema.CLIENT_PREVIEW_MAX_TARGETS_HARD_CAP
-                    && key != QzMinerConfigSchema.CLIENT_PREVIEW_TRUNCATION_SIGNAL
-                    && key != QzMinerConfigSchema.CLIENT_PREVIEW_EXECUTION_PROGRESS
-                    && key != QzMinerConfigSchema.CLIENT_PREVIEW_BACKEND_DIAGNOSTICS) visuals.add(field(key));
+            if (key.name().startsWith("client.clientPreview") && !fields.containsKey(key)) {
+                visuals.add(field(key));
+            }
         }
         return content.add(visuals);
     }
 
+    private SceneNode objects(ScenePageContext c) {
+        objects = new MinerObjectGroupsEditor(c, draft, this::changed, errors, enabled(), this::text, revision);
+        return decorate(QzMinerConfigSchema.OBJECT_GROUPS, objects.create());
+    }
+
     private SceneNode server(ScenePageContext c) {
-        SceneNode content = column();
-        content.add(appearance.label(() -> source(QzMinerConfigSchema.TICK_BUDGET_MS), 0.9f, true));
         SceneNode rules = group("rules");
         for (ConfigKey<?> key : QzMinerConfigSchema.SCHEMA.keys()) {
-            if (key.name().startsWith("general.") && key != QzMinerConfigSchema.CHAIN_RADIUS
-                    && key != QzMinerConfigSchema.CHAIN_MAX_BLOCKS
-                    && key != QzMinerConfigSchema.CHAIN_LOGGING_SHELL_LAYERS) rules.add(field(key));
+            if (key.name().startsWith("general.") && !fields.containsKey(key)) {
+                rules.add(field(key));
+            }
         }
-        return content.add(rules);
+        return rules;
     }
 
     private SceneNode group(String id) {
@@ -193,33 +268,85 @@ public final class MinerSettingsPage implements ScenePage {
     }
 
     private SceneNode field(ConfigKey<?> key) {
-        if (!draft.access().canEdit(key)) return readOnly(key);
-        SettingsFields fields = new SettingsFields(context);
-        ReadableSignal<String> label = label(key);
-        ReadableSignal<String> description = hint(key);
-        if (key.defaultValue() instanceof Boolean) {
-            Signal<Boolean> value = value(key, (Boolean) draft.value(key));
-            return fields.toggle(label, description, value, enabled(), error(key.name()));
+        if (!draft.access().canEdit(key)) {
+            return decorate(key, readOnly(key));
         }
-        List<String> choices = QzMinerConfigSchema.choices(key);
-        if (!choices.isEmpty()) {
-            Signal<String> value = value(key, (String) draft.value(key));
+        SettingsFields controls = new SettingsFields(context);
+        SceneNode editor;
+        if (key.defaultValue() instanceof Boolean) {
+            editor = controls.toggle(label(key), description(key), () -> {
+                revision.get();
+                return (Boolean) draft.value(key);
+            }, next -> update(key, next), enabled(), error(key.name()));
+        } else if (!QzMinerConfigSchema.choices(key).isEmpty()) {
             List<SceneSelect.Option<String>> options = new ArrayList<SceneSelect.Option<String>>();
-            for (String choice : choices) {
+            for (String choice : QzMinerConfigSchema.choices(key)) {
                 ReadableSignal<String> name = key == QzMinerConfigSchema.HUD_ANCHOR
                         ? text("settings.qz_miner.anchor." + choice) : choiceName(choice);
                 options.add(new SceneSelect.Option<String>(choice, name, enabled()));
             }
-            return fields.choice(label, description, () -> options, value, enabled(), error(key.name()));
+            editor = controls.choice(label(key), description(key), () -> options, () -> raw(key),
+                    next -> update(key, next), enabled(), error(key.name()));
+        } else if (QzMinerConfigSchema.color(key)) {
+            editor = controls.color(label(key), description(key), () -> raw(key),
+                    next -> update(key, next), enabled(), error(key.name()));
+        } else if (QzMinerConfigSchema.numberRange(key) != null) {
+            ConfigNumberRange range = QzMinerConfigSchema.numberRange(key);
+            boolean slider = !range.integer() && range.minimum() >= 0 && range.maximum() <= 16;
+            double step = range.integer() ? 1 : 0.05;
+            editor = controls.number(label(key), description(key), () -> raw(key), next -> update(key, next),
+                    range, step, slider, enabled(), error(key.name()));
+        } else {
+            editor = controls.text(label(key), description(key), () -> raw(key),
+                    next -> update(key, next), enabled(), error(key.name()));
         }
-        Signal<String> value = value(key, format(draft.value(key)));
-        return fields.text(label, description, value, enabled(), error(key.name()));
+        return decorate(key, editor);
+    }
+
+    private ReadableSignal<String> description(ConfigKey<?> key) {
+        return () -> {
+            StringBuilder description = new StringBuilder(hint(key).get());
+            if (description.length() > 0) {
+                description.append(" · ");
+            }
+            description.append(source(key));
+            ConfigNumberRange range = QzMinerConfigSchema.numberRange(key);
+            if (range != null) {
+                description.append(" · ").append(QzMinerConfigSchema.color(key) ? "#RRGGBB"
+                        : format(range.minimum()) + "…" + format(range.maximum()));
+            }
+            description.append(" · ").append(text("settings.qz_miner.default").get()).append(": ");
+            description.append(display(key, key.defaultValue()));
+            return description.toString();
+        };
+    }
+
+    private SceneNode decorate(ConfigKey<?> key, SceneNode editor) {
+        SceneNode row = column().gap(6).add(editor);
+        if (draft.access().canEdit(key)) {
+            row.add(appearance.label(text("settings.qz_miner.modified"), 0.85f, false)
+                    .bind(NodeBinding.value(() -> {
+                        revision.get();
+                        return draft.modified(key);
+                    }, SceneNode::visible)));
+            SceneNode actions = SceneLayouts.wrap(8);
+            actions.add(appearance.button(text("settings.qz_miner.restore.default"),
+                    SceneCommand.of(enabled(), () -> update(key, key.defaultValue())), Role.GHOST));
+            actions.add(appearance.button(text("settings.qz_miner.undo.field"),
+                    SceneCommand.of(() -> {
+                        revision.get();
+                        return enabled().get() && draft.modified(key);
+                    }, () -> update(key, draft.baseline().get(key))), Role.GHOST));
+            row.add(actions);
+        }
+        fields.put(key, row);
+        navigation.register(section(key), key.name(), row);
+        return row;
     }
 
     private SceneNode readOnly(ConfigKey<?> key) {
-        // 远端只读行显示已同步事实，缺省字段由 serverFacts 显示未知。
         ReadableSignal<String> fact = () -> draft.access() == MinerSettingsAccess.REMOTE
-                ? serverFacts.get().get(key) : format(draft.baseline().get(key));
+                ? serverFacts.get().get(key) : display(key, draft.baseline().get(key));
         return new SettingsFields(context).row(label(key), () -> source(key),
                 appearance.label(fact, 0.95f, true), () -> "");
     }
@@ -232,7 +359,7 @@ public final class MinerSettingsPage implements ScenePage {
         return text("settings.qz_miner.source." + id).get();
     }
 
-    private ReadableSignal<String> label(ConfigKey<?> key) {
+    ReadableSignal<String> label(ConfigKey<?> key) {
         String name = key.name().substring(key.name().indexOf('.') + 1);
         return () -> {
             String id = "config.qz_miner." + name + ".label";
@@ -241,7 +368,7 @@ public final class MinerSettingsPage implements ScenePage {
         };
     }
 
-    private ReadableSignal<String> hint(ConfigKey<?> key) {
+    ReadableSignal<String> hint(ConfigKey<?> key) {
         String name = key.name().substring(key.name().indexOf('.') + 1);
         return () -> {
             String id = "settings.qz_miner.field." + name;
@@ -249,6 +376,7 @@ public final class MinerSettingsPage implements ScenePage {
             return hint.equals(id) ? "" : hint;
         };
     }
+
     private ReadableSignal<String> choiceName(String choice) {
         return () -> {
             String id = "settings.qz_miner.choice." + choice;
@@ -256,80 +384,203 @@ public final class MinerSettingsPage implements ScenePage {
             return name.equals(id) ? choice : name;
         };
     }
+
+    private String raw(ConfigKey<?> key) {
+        revision.get();
+        return display(key, draft.value(key));
+    }
+
+    private static String display(ConfigKey<?> key, Object value) {
+        if (QzMinerConfigSchema.color(key) && value instanceof Number) {
+            return SettingsColors.formatRgb(((Number) value).intValue());
+        }
+        return format(value);
+    }
+
     static String format(Object value) {
         return value instanceof Double ? java.math.BigDecimal.valueOf((Double) value).stripTrailingZeros().toPlainString()
                 : String.valueOf(value);
     }
 
-    @SuppressWarnings("unchecked") private <T> Signal<T> value(ConfigKey<?> key, T initial) {
-        Signal<T> existing = (Signal<T>) values.get(key);
-        if (existing != null) return existing;
-        Signal<T> signal = domain.signal(initial);
-        values.put(key, signal);
-        domain.effect(context.scope(), () -> { draft.set(key, signal.get()); changed(); });
-        return signal;
+    private void update(ConfigKey<?> key, Object value) {
+        draft.set(key, value);
+        changed();
     }
 
     void changed() {
         errors.set(draft.validate().errors);
         dirty.set(draft.dirty());
+        revision.set(revision.get() + 1);
         notice.set("");
     }
 
-    ReadableSignal<Boolean> enabled() { return () -> !busy.get() && active.get(); }
-    private ReadableSignal<Boolean> navigable() { return () -> !busy.get() || !active.get(); }
+    void hudInvalid(String path, String message) {
+        notice.set(text("settings.qz_miner.invalid").get() + " " + message);
+        reveal(path);
+    }
+
+    ReadableSignal<Boolean> enabled() {
+        return () -> !busy.get() && active.get();
+    }
+
+    ReadableSignal<Boolean> navigable() {
+        return () -> !busy.get() || !active.get();
+    }
+
     ReadableSignal<String> error(String path) {
         return () -> {
             StringBuilder out = new StringBuilder();
             for (Map.Entry<String, String> error : errors.get().entrySet()) {
-                if (error.getKey().startsWith(path)) {
-                    if (out.length() > 0) out.append("; ");
+                String key = error.getKey();
+                if (key.equals(path) || key.startsWith(path + ".") || key.startsWith(path + "[")) {
+                    if (out.length() > 0) {
+                        out.append("; ");
+                    }
                     out.append(error.getValue());
                 }
             }
             return out.toString();
         };
     }
-    ReadableSignal<String> text(String key) { return () -> { locale.get(); return translate.apply(key); }; }
+
+    ReadableSignal<String> text(String key) {
+        return () -> {
+            locale.get();
+            resources.get();
+            return translate.apply(key);
+        };
+    }
+
+    void reveal(String path) {
+        ConfigKey<?> target = null;
+        for (ConfigKey<?> key : fields.keySet()) {
+            if (path.equals(key.name()) || path.startsWith(key.name() + ".") || path.startsWith(key.name() + "[")) {
+                target = key;
+                break;
+            }
+        }
+        if (target == null) {
+            return;
+        }
+        if (target == QzMinerConfigSchema.OBJECT_GROUPS) {
+            objects.reveal(path);
+        } else if (target == QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS) {
+            revealRow(toolPool, path, target.name());
+        } else if (target == QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS && toolPriority != null) {
+            revealRow(toolPriority, path, target.name());
+        }
+        if (navigation.reveal(section(target), target.name())) {
+            searchOpen.set(false);
+        }
+    }
+
+    private static void revealRow(MinerStringListEditor editor, String path, String key) {
+        int end = path.indexOf(']', key.length());
+        if (path.startsWith(key + "[") && end > key.length() + 1) {
+            editor.reveal(Integer.parseInt(path.substring(key.length() + 1, end)));
+        }
+    }
+
+    private ReadableSignal<String> annotation(String section) {
+        return () -> {
+            revision.get();
+            int invalid = 0;
+            boolean modified = false;
+            for (ConfigKey<?> key : QzMinerConfigSchema.SCHEMA.keys()) {
+                if (section(key).equals(section)) {
+                    if (!error(key.name()).get().isEmpty()) {
+                        invalid += 1;
+                    }
+                    modified |= draft.modified(key);
+                }
+            }
+            return invalid > 0 ? text("settings.qz_miner.errors").get() + " " + invalid
+                    : modified ? text("settings.qz_miner.modified").get() : "";
+        };
+    }
+
+    private static String section(ConfigKey<?> key) {
+        if (key == QzMinerConfigSchema.OBJECT_GROUPS) {
+            return "objects";
+        }
+        if (key.name().startsWith("client.clientPreview") || key.name().startsWith("client.hud")) {
+            return "preview";
+        }
+        if (key.name().startsWith("general.") && key != QzMinerConfigSchema.CHAIN_RADIUS
+                && key != QzMinerConfigSchema.CHAIN_MAX_BLOCKS && key != QzMinerConfigSchema.CHAIN_LOGGING_SHELL_LAYERS) {
+            return "server";
+        }
+        return "mining";
+    }
 
     private void save(Runnable after) {
-        if (!active.get()) { notice.set(text("settings.qz_miner.context_changed").get()); return; }
+        if (!active.get()) {
+            notice.set(text("settings.qz_miner.context_changed").get());
+            return;
+        }
         changed();
-        if (!errors.get().isEmpty()) { notice.set(text("settings.qz_miner.invalid").get()); return; }
+        if (!errors.get().isEmpty()) {
+            notice.set(text("settings.qz_miner.invalid").get());
+            reveal(errors.get().keySet().iterator().next());
+            return;
+        }
         busy.set(true);
         notice.set(text("settings.qz_miner.saving").get());
         boolean started = saver.save(draft, result -> {
             busy.set(false);
-            if (result.success()) { notice.set(text("settings.qz_miner.saved").get()); after.run(); }
-            else notice.set(text("settings.qz_miner.failed").get() + " " + result.error);
+            if (result.success()) {
+                draft.committed(result.document);
+                changed();
+                notice.set(text("settings.qz_miner.saved").get());
+                if (after != null) {
+                    after.run();
+                }
+            } else {
+                notice.set(text("settings.qz_miner.failed").get() + " " + result.error);
+            }
         });
-        if (!started) busy.set(false);
+        if (!started) {
+            busy.set(false);
+        }
     }
 
     private void requestLeave(Runnable action) {
-        if (busy.get() && active.get()) { notice.set(text("settings.qz_miner.saving").get()); return; }
-        if (!dirty.get()) { action.run(); return; }
+        if (busy.get() && active.get()) {
+            notice.set(text("settings.qz_miner.saving").get());
+            return;
+        }
+        if (!dirty.get()) {
+            action.run();
+            return;
+        }
         leave = action;
         confirm.set(true);
     }
 
     private SceneNode confirmDialog(ScenePageContext c) {
-        SceneNode body = appearance.label(text("settings.qz_miner.unsaved"), 1.0f, true);
         SceneNode footer = SceneLayouts.wrap(8);
         footer.add(appearance.button(text("settings.qz_miner.save"), SceneCommand.of(enabled(), () -> {
-            confirm.set(false); save(leave);
+            confirm.set(false);
+            save(leave);
         }), Role.PRIMARY));
         footer.add(appearance.button(text("settings.qz_miner.discard"), SceneCommand.of(navigable(), () -> {
-            confirm.set(false); leave.run();
+            confirm.set(false);
+            leave.run();
         }), Role.OUTLINE));
-        SceneNode keep = appearance.button(text("settings.qz_miner.keep"), SceneCommand.of(navigable(), () -> confirm.set(false)), Role.GHOST);
+        SceneNode keep = appearance.button(text("settings.qz_miner.keep"),
+                SceneCommand.of(navigable(), () -> confirm.set(false)), Role.GHOST);
         footer.add(keep);
-        return SceneDialog.create(c, c.theme(), confirm,
-                () -> new SceneDialog.Options("miner-unsaved", 520, 220),
+        return SceneDialog.create(c, c.theme(), confirm, () -> new SceneDialog.Options("miner-unsaved", 520, 220),
                 new SceneDialog.Content(appearance.label(text("settings.qz_miner.title"), 1.1f, false),
-                        body, footer, keep, () -> confirm.set(false)));
+                        appearance.label(text("settings.qz_miner.unsaved"), 1.0f, true),
+                        footer, keep, () -> confirm.set(false)));
     }
 
-    private static SceneNode column() { return new SceneNode().size(Size.fill(1), Size.natural()).gap(24); }
-    @SuppressWarnings("unchecked") private static List<String> stringList(Object value) { return (List<String>) value; }
+    private static SceneNode column() {
+        return new SceneNode().size(Size.fill(1), Size.natural()).gap(24);
+    }
+
+    @SuppressWarnings("unchecked") private static List<String> stringList(Object value) {
+        return (List<String>) value;
+    }
 }

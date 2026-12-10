@@ -8,6 +8,6 @@
 - 配置：编辑 `config/qz_miner.yaml`；服务端权限等级 4 可使用 `/qzminer config list|get|set|reload`。
 - 工具：默认只用触发本轮的手持工具，失效后结束连锁。需要续挖时，在设置中选择备用工具模式并填写工具池；服务端可关闭借用，优先列表只对已授权工具排序。
 
-默认消费 UILib `5.0.0-beta5`：Core 与字体适配从 Maven Central 解析，Minecraft 宿主从同版本 GitHub Release 解析。本地组合可显式传入 `-PuilibRepository=<Maven URI>` 和 `-PuilibVersion=<版本>`，三者使用同版制品。升级后通过 HUD 编辑页重新设置旧版位置与缩放；对象组成员使用文本 selector 列表编辑。客户端与服务端统一使用 `5.6.x`；旧工具开关和排序配置保留，升级后的玩家工具策略默认仅手持。
+当前分支消费尚未发布的 UILib `5.0.0-beta5-miner-ui2`，构建须显式传入 `-PuilibRepository=<Maven URI>`；Core、Platform 与 Minecraft 宿主先以上述同版发布到该仓。配置页提供数值/HEX 编辑、名称/路径搜索和错误定位，保存更改后可继续编辑；HUD 子页应用回同一草稿，主设置保存时才落盘。对象组成员保留文本 selector 编辑。客户端与服务端统一使用 `5.6.x`；旧工具开关和排序配置保留，升级后的玩家工具策略默认仅手持。
 
 合同与验收边界见[正式规格](<specs/README.md>)；协作入口见 [AGENTS](<AGENTS.md>)。

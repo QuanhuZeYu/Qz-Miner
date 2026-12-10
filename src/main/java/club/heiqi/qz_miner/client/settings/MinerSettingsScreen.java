@@ -14,16 +14,21 @@ public final class MinerSettingsScreen extends MinecraftSceneScreen {
     private int knownRadius = -1;
     private int knownBlocks = -1;
     private String knownLanguage;
-    public MinerSettingsScreen(GuiScreen parent) { this(MinerSettingsScreens.session(parent)); }
-    private MinerSettingsScreen(MinerSettingsScreens.Session session) {
-        super(session.domain, session.page); this.session = session;
+    private long knownResources = -1;
+    public MinerSettingsScreen(GuiScreen parent) {
+        this(MinerSettingsScreens.session(parent));
+    }
+    MinerSettingsScreen(MinerSettingsScreens.Session session) {
+        super(session.domain, session.page);
+        this.session = session;
     }
     @Override public void updateScreen() {
         super.updateScreen();
         Minecraft mc = Minecraft.getMinecraft();
         session.domain.execute(() -> {
             String language = mc.gameSettings.language;
-            session.page.locale(language);
+            long resources = club.heiqi.uilib.host.client.font.MinecraftFontServices.resourceRevision();
+            session.page.locale(language, resources);
             session.page.active(session.current.getAsBoolean());
             boolean facts = ClientServerConfigFacts.confirmed();
             club.heiqi.qz_miner.chain.state.ChainClientState state = club.heiqi.qz_miner.MyMod.chainStateService == null
@@ -32,9 +37,13 @@ public final class MinerSettingsScreen extends MinecraftSceneScreen {
             int radius = state == null ? -1 : state.getServerChainRadius();
             int blocks = state == null ? -1 : state.getServerChainMaxBlocks();
             if (facts != knownFacts || radius != knownRadius || blocks != knownBlocks
-                    || !java.util.Objects.equals(language, knownLanguage)) {
-                knownFacts = facts; knownRadius = radius; knownBlocks = blocks; knownLanguage = language;
+                    || !java.util.Objects.equals(language, knownLanguage) || resources != knownResources) {
+                knownFacts = facts;
+                knownRadius = radius;
+                knownBlocks = blocks;
+                knownLanguage = language;
                 session.page.refreshServerFacts();
+                knownResources = resources;
             }
         });
     }

@@ -20,11 +20,11 @@ public final class ObjectGroupParser {
     /** 从结构化配置值解析不可变规则集。 */
     public static ParseResult parse(Object raw) {
         if (!(raw instanceof List)) {
-            return ParseResult.invalid("objectGroups must be a list");
+            return ParseResult.invalid("client.objectGroups", "objectGroups must be a list");
         }
         List<?> rawGroups = (List<?>) raw;
         if (rawGroups.size() > ObjectGroupRuleSet.MAX_GROUPS) {
-            return ParseResult.invalid("objectGroups exceeds 64 groups");
+            return ParseResult.invalid("client.objectGroups", "objectGroups exceeds 64 groups");
         }
         List<ObjectGroup> groups = new ArrayList<ObjectGroup>();
         Set<String> ids = new HashSet<String>();
@@ -33,65 +33,67 @@ public final class ObjectGroupParser {
             Object rawGroup = rawGroups.get(i);
             String path = "client.objectGroups[" + i + "]";
             if (!(rawGroup instanceof Map)) {
-                return ParseResult.invalid(path + " must be an object");
+                return ParseResult.invalid(path, path + " must be an object");
             }
             Map<?, ?> map = (Map<?, ?>) rawGroup;
             Object rawId = map.get("id");
             if (!(rawId instanceof String)) {
-                return ParseResult.invalid(path + ".id must be a string");
+                return ParseResult.invalid(path + ".id", path + ".id must be a string");
             }
             String id = (String) rawId;
             if (id.isEmpty() || id.length() > ObjectGroup.MAX_ID_LENGTH) {
-                return ParseResult.invalid(path + ".id is empty or too long");
+                return ParseResult.invalid(path + ".id", path + ".id is empty or too long");
             }
             if (!ids.add(id)) {
-                return ParseResult.invalid(path + ".id is duplicated");
+                return ParseResult.invalid(path + ".id", path + ".id is duplicated");
             }
             Object rawModes = map.containsKey("modes") ? map.get("modes") : java.util.Collections.emptyList();
             if (!(rawModes instanceof List)) {
-                return ParseResult.invalid(path + ".modes must be a list");
+                return ParseResult.invalid(path + ".modes", path + ".modes must be a list");
             }
             List<String> modes = new ArrayList<String>();
             long modeMask;
             try {
                 for (Object mode : (List<?>) rawModes) {
                     if (!(mode instanceof String)) {
-                        return ParseResult.invalid(path + ".modes must contain choices");
+                        return ParseResult.invalid(path + ".modes", path + ".modes must contain choices");
                     }
                     modes.add((String) mode);
                 }
                 modeMask = ObjectGroupMode.toMask(modes);
             } catch (IllegalArgumentException e) {
-                return ParseResult.invalid(path + ".modes: " + e.getMessage());
+                return ParseResult.invalid(path + ".modes", path + ".modes: " + e.getMessage());
             }
             Object rawMembers = map.get("members");
             if (!(rawMembers instanceof List)) {
-                return ParseResult.invalid(path + ".members must be a list");
+                return ParseResult.invalid(path + ".members", path + ".members must be a list");
             }
             List<?> memberValues = (List<?>) rawMembers;
             if (memberValues.isEmpty() || memberValues.size() > ObjectGroup.MAX_MEMBERS) {
-                return ParseResult.invalid(path + ".members must contain 1..128 selectors");
+                return ParseResult.invalid(path + ".members", path + ".members must contain 1..128 selectors");
             }
             totalMembers += memberValues.size();
             if (totalMembers > ObjectGroupRuleSet.MAX_TOTAL_MEMBERS) {
-                return ParseResult.invalid("client.objectGroups total members exceeds 2048");
+                return ParseResult.invalid(path + ".members", "client.objectGroups total members exceeds 2048");
             }
             List<ObjectGroupSelector> selectors = new ArrayList<ObjectGroupSelector>();
             for (int j = 0; j < memberValues.size(); j++) {
                 Object value = memberValues.get(j);
                 if (!(value instanceof String)) {
-                    return ParseResult.invalid(path + ".members[" + j + "] must be a string");
+                    String memberPath = path + ".members[" + j + "]";
+                    return ParseResult.invalid(memberPath, memberPath + " must be a string");
                 }
                 try {
                     selectors.add(parseSelector((String) value));
                 } catch (IllegalArgumentException e) {
-                    return ParseResult.invalid(path + ".members[" + j + "]: " + e.getMessage());
+                    String memberPath = path + ".members[" + j + "]";
+                    return ParseResult.invalid(memberPath, memberPath + ": " + e.getMessage());
                 }
             }
             try {
                 groups.add(new ObjectGroup(id, modes, modeMask, selectors));
             } catch (IllegalArgumentException e) {
-                return ParseResult.invalid(path + ": " + e.getMessage());
+                return ParseResult.invalid(path, path + ": " + e.getMessage());
             }
         }
         try {
@@ -99,14 +101,14 @@ public final class ObjectGroupParser {
             return overlapErrors.isEmpty()
                     ? ParseResult.valid(new ObjectGroupRuleSet(groups)) : ParseResult.invalid(overlapErrors);
         } catch (IllegalArgumentException e) {
-            return ParseResult.invalid("client.objectGroups: " + e.getMessage());
+            return ParseResult.invalid("client.objectGroups", "client.objectGroups: " + e.getMessage());
         }
     }
 
     /** 从网络层已限幅的原始组解析规则集。 */
     public static ParseResult parse(ObjectGroupWireConfig wire) {
         if (wire == null || !wire.isValid()) {
-            return ParseResult.invalid("invalid object group payload");
+            return ParseResult.invalid("client.objectGroups", "invalid object group payload");
         }
         List<Object> groups = new ArrayList<Object>();
         for (ObjectGroupWireConfig.RawGroup rawGroup : wire.groups()) {
@@ -236,9 +238,9 @@ public final class ObjectGroupParser {
             return new ParseResult(rules, java.util.Collections.<String, String>emptyMap());
         }
 
-        static ParseResult invalid(String error) {
+        static ParseResult invalid(String path, String error) {
             Map<String, String> errors = new LinkedHashMap<String, String>();
-            errors.put("client.objectGroups", error);
+            errors.put(path, error);
             return new ParseResult(null, errors);
         }
 

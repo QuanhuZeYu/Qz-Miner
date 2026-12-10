@@ -79,13 +79,20 @@ public final class ConfigBootstrap {
     /** 页面草稿用文档身份作基线；比较与原事务共锁，旧草稿必须显式重新载入。 */
     public static CommittedSnapshot commit(ConfigDocument expectedBaseline, Map<ConfigKey<?>, ?> updates)
             throws IOException {
+        return commitDocument(expectedBaseline, updates).committed;
+    }
+
+    /** 留页编辑取得本次提交的准确文档身份；稍后的外部提交不会被误当成本页基线。 */
+    public static CommittedDocument commitDocument(ConfigDocument expectedBaseline, Map<ConfigKey<?>, ?> updates)
+            throws IOException {
         CommittedSnapshot committed;
+        ConfigDocument candidate;
         synchronized (ConfigBootstrap.class) {
             State previous = requireState();
             if (expectedBaseline != null && previous.document != expectedBaseline) {
                 throw new IllegalStateException("配置已由其他入口提交，请重新载入后再保存草稿");
             }
-            ConfigDocument candidate = previous.document.withAll(updates);
+            candidate = previous.document.withAll(updates);
             ValidatedSnapshot snapshot = ConfigSemanticValidator.requireValid(candidate);
             long epoch = nextEpoch();
             committed = new CommittedSnapshot(epoch, snapshot);
@@ -95,7 +102,7 @@ public final class ConfigBootstrap {
             state = replacement;
         }
         notifyCommitted(committed);
-        return committed;
+        return new CommittedDocument(candidate, committed);
     }
 
     /** 完整 read 与业务校验成功后更换权威，并发布同一提交令牌。 */
@@ -156,6 +163,16 @@ public final class ConfigBootstrap {
 
     public interface CommitListener {
         void onCommitted(CommittedSnapshot committed);
+    }
+
+    public static final class CommittedDocument {
+        public final ConfigDocument document;
+        public final CommittedSnapshot committed;
+
+        private CommittedDocument(ConfigDocument document, CommittedSnapshot committed) {
+            this.document = document;
+            this.committed = committed;
+        }
     }
 
     private static final class State {
