@@ -6,8 +6,12 @@ import java.util.Map;
 
 import club.heiqi.uilib.ui.config.ConfigKey;
 import club.heiqi.uilib.ui.reactive.Owner;
+import club.heiqi.uilib.ui.reactive.ReadableSignal;
 import club.heiqi.uilib.ui.reactive.Signal;
 import club.heiqi.uilib.ui.scene.control.SceneCheckBox;
+import club.heiqi.uilib.ui.scene.control.SceneCommand;
+import club.heiqi.uilib.ui.scene.control.SceneAppearance.Role;
+import club.heiqi.uilib.ui.scene.control.SceneNotice;
 import club.heiqi.uilib.ui.scene.control.SceneSearchField;
 import club.heiqi.uilib.ui.scene.control.SceneSelect;
 import club.heiqi.uilib.ui.scene.control.SceneTextField;
@@ -27,6 +31,7 @@ final class MinerSettingsSearch {
 
     SceneNode create() {
         Owner owner = page.context.scope().child();
+        ReadableSignal<List<SceneSelect.Option<String>>> results = page.context.domain().computed(owner, this::matches);
         SceneNode content = new SceneNode().size(Size.fill(1), Size.natural()).gap(8).own(owner)
                 .bind(NodeBinding.value(() -> page.searchOpen.get() || !page.errors.get().isEmpty(), SceneNode::visible))
                 .bind(NodeBinding.value(page.navigable(), SceneNode::enabled));
@@ -47,21 +52,43 @@ final class MinerSettingsSearch {
         SceneNode filters = SceneLayouts.wrap(12);
         filters.add(filter(page.modifiedOnly, "settings.qz_miner.filter.modified"));
         filters.add(filter(page.errorsOnly, "settings.qz_miner.filter.errors"));
+        filters.add(page.appearance.button(page.text("settings.qz_miner.filter.reset"),
+                SceneCommand.of(() -> page.navigable().get() && (!page.query.get().isEmpty()
+                        || page.modifiedOnly.get() || page.errorsOnly.get()), () -> {
+                    page.query.set("");
+                    page.modifiedOnly.set(false);
+                    page.errorsOnly.set(false);
+                }), Role.GHOST));
         search.add(filters);
-        search.add(SceneSelect.create(page.context, this::matches, () -> "", page::reveal,
-                page.text("settings.qz_miner.search.results"), page.context.theme()));
+        search.add(page.appearance.label(() -> page.text("settings.qz_miner.search.count").get()
+                + " " + results.get().size(), 0.86f, true));
+        search.add(SceneSelect.create(page.context, results, () -> "", page::reveal,
+                page.text("settings.qz_miner.search.results"), page.context.theme())
+                .bind(NodeBinding.value(() -> !results.get().isEmpty(), SceneNode::visible)));
+        search.add(SceneNotice.create(page.context, page.context.theme(), () -> results.get().isEmpty()
+                ? new SceneNotice.Message(SceneNotice.Kind.EMPTY, page.text("settings.qz_miner.search.empty").get(),
+                        page.text("settings.qz_miner.search.empty.help").get()) : null));
         content.add(search);
         content.add(SceneSelect.create(page.context, () -> {
             List<SceneSelect.Option<String>> found = new ArrayList<SceneSelect.Option<String>>();
             for (Map.Entry<String, String> error : page.errors.get().entrySet()) {
                 found.add(new SceneSelect.Option<String>(error.getKey(),
-                        () -> error.getKey() + " · " + error.getValue()));
+                        () -> errorName(error.getKey()) + " · " + error.getValue()));
             }
             return found;
         }, () -> "", page::reveal,
                 () -> page.text("settings.qz_miner.errors.results").get() + " (" + page.errors.get().size() + ")",
                 page.context.theme()).bind(NodeBinding.value(() -> !page.errors.get().isEmpty(), SceneNode::visible)));
         return content;
+    }
+
+    private String errorName(String path) {
+        for (ConfigKey<?> key : page.fields.keySet()) {
+            if (path.equals(key.name()) || path.startsWith(key.name() + ".") || path.startsWith(key.name() + "[")) {
+                return page.label(key).get() + " · " + path;
+            }
+        }
+        return path;
     }
 
     private SceneNode filter(Signal<Boolean> value, String label) {
@@ -73,6 +100,7 @@ final class MinerSettingsSearch {
     private List<SceneSelect.Option<String>> matches() {
         page.revision.get();
         String query = page.query.get().trim().toLowerCase(java.util.Locale.ROOT);
+        String[] terms = query.isEmpty() ? new String[0] : query.split("\\s+");
         List<SceneSelect.Option<String>> found = new ArrayList<SceneSelect.Option<String>>();
         for (ConfigKey<?> key : page.fields.keySet()) {
             if (page.modifiedOnly.get() && !page.draft.modified(key)) {
@@ -84,11 +112,20 @@ final class MinerSettingsSearch {
             String name = page.label(key).get();
             String description = page.hint(key).get();
             String search = (name + " " + key.name() + " " + description).toLowerCase(java.util.Locale.ROOT);
-            if (!query.isEmpty() && !search.contains(query)) {
+            if (!containsAll(search, terms)) {
                 continue;
             }
             found.add(new SceneSelect.Option<String>(key.name(), () -> name + " · " + key.name()));
         }
         return found;
+    }
+
+    private static boolean containsAll(String text, String[] terms) {
+        for (String term : terms) {
+            if (!text.contains(term)) {
+                return false;
+            }
+        }
+        return true;
     }
 }

@@ -24,9 +24,11 @@ public class QzUiLibArtifactContractTest {
     public void resolvedArtifactsMatchVersionAndRuntimeContract() throws Exception {
         String expected = System.getProperty("qz.uilib.version");
         Assert.assertNotNull("Gradle 必须传入已解析的 UILib 版本", expected);
+        String expectedCore = System.getProperty("qz.uilib.coreVersion");
+        Assert.assertNotNull("Gradle 必须传入已解析的 Core 版本", expectedCore);
         File core = artifactOf(ConfigDocument.class);
-        Assert.assertTrue("Core 必须消费同版 Java8 Maven 产物: " + core,
-                core.getName().equals("core-" + expected + "-java8.jar"));
+        Assert.assertTrue("Core 必须消费显式版本的 Java8 Maven 产物: " + core,
+                core.getName().equals("core-" + expectedCore + "-java8.jar"));
         try (InputStream input = ConfigDocument.class.getResourceAsStream("ConfigDocument.class")) {
             Assert.assertNotNull(input);
             byte[] header = new byte[8];
@@ -48,7 +50,7 @@ public class QzUiLibArtifactContractTest {
                 JsonObject metadata = new JsonParser().parse(reader).getAsJsonObject()
                         .getAsJsonArray("modList").get(0).getAsJsonObject();
                 String version = metadata.get("version").getAsString();
-                Assert.assertEquals("Core 与宿主必须使用同一版本", expected, version);
+                Assert.assertEquals("宿主必须使用显式依赖版本", expected, version);
                 Assert.assertTrue("Miner 声明必须接受当前宿主", accepts(version, minerDependencyRange()));
                 Assert.assertTrue("宿主必须接受自身版本",
                         declaration.acceptableRemoteVersions().isEmpty()

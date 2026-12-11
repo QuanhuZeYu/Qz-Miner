@@ -193,6 +193,9 @@ public final class MinerSettingsPage implements ScenePage {
                         SceneIconButton.Symbol.FOLDER, annotation("objects"), this::objects)
                 .section("server", text("settings.qz_miner.server"), text("settings.qz_miner.server.help"),
                         SceneIconButton.Symbol.ARCHIVE, annotation("server"), this::server)
+                .section("changes", text("settings.qz_miner.changes"), text("settings.qz_miner.changes.help"),
+                        SceneIconButton.Symbol.SLIDERS, () -> String.valueOf(modifiedKeys().size()),
+                        c -> new MinerSettingsChanges(this).create())
                 .feedback(c -> new MinerSettingsSearch(this).create())
                 .action(text("settings.qz_miner.save.stay"),
                         SceneCommand.of(() -> enabled().get() && dirty.get(), () -> save(null)), true)
@@ -477,7 +480,7 @@ public final class MinerSettingsPage implements ScenePage {
         return display(key, draft.value(key));
     }
 
-    private static String display(ConfigKey<?> key, Object value) {
+    static String display(ConfigKey<?> key, Object value) {
         if (QzMinerConfigSchema.color(key) && value instanceof Number) {
             return SettingsColors.formatRgb(((Number) value).intValue());
         }
@@ -492,6 +495,21 @@ public final class MinerSettingsPage implements ScenePage {
     private void update(ConfigKey<?> key, Object value) {
         draft.set(key, value);
         changed();
+    }
+
+    List<ConfigKey<?>> modifiedKeys() {
+        revision.get();
+        List<ConfigKey<?>> modified = new ArrayList<ConfigKey<?>>();
+        for (ConfigKey<?> key : QzMinerConfigSchema.SCHEMA.keys()) {
+            if (draft.modified(key)) {
+                modified.add(key);
+            }
+        }
+        return modified;
+    }
+
+    void undo(ConfigKey<?> key) {
+        update(key, draft.baseline().get(key));
     }
 
     void changed() {

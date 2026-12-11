@@ -12,4 +12,6 @@ apply(from = "gradle/shaders.gradle.kts")
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     maxHeapSize = "2g"
     systemProperty("qz.uilib.version", providers.gradleProperty("uilibVersion").get())
+    systemProperty("qz.uilib.coreVersion", providers.gradleProperty("uilibCoreVersion")
+        .orElse(providers.gradleProperty("uilibVersion")).get())
 }
