@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import club.heiqi.qz_miner.Config;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewScaleCounters;
+import club.heiqi.qz_miner.chain.client.render.ChainPreviewDrawPlan.Visuals.Colors;
+import club.heiqi.qz_miner.chain.client.render.ChainPreviewShaderMath;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 
 /**
@@ -533,6 +535,7 @@ public class ChainPreviewMeshBuilder {
         private final boolean lodEnabled;
         private final float lodMinAlpha;
         private final boolean faceShadingEnabled;
+        private final Colors colors;
 
         public VisualParameters(
                 double cameraX,
@@ -581,6 +584,15 @@ public class ChainPreviewMeshBuilder {
                 boolean lodEnabled,
                 float lodMinAlpha,
                 boolean faceShadingEnabled) {
+            this(cameraX, cameraY, cameraZ, fadeStart, fadeEnd, maxAlpha, minAlpha, barThickness,
+                lodEnabled, lodMinAlpha, faceShadingEnabled, Colors.BUILTIN);
+        }
+
+        private VisualParameters(
+                double cameraX, double cameraY, double cameraZ, double fadeStart, double fadeEnd,
+                float maxAlpha, float minAlpha, float barThickness, boolean lodEnabled,
+                float lodMinAlpha, boolean faceShadingEnabled, Colors colors) {
+            this.colors = java.util.Objects.requireNonNull(colors, "colors");
             this.faceShadingEnabled = faceShadingEnabled;
             this.cameraX = cameraX;
             this.cameraY = cameraY;
@@ -610,14 +622,14 @@ public class ChainPreviewMeshBuilder {
         public VisualParameters withBarThickness(float nextBarThickness) {
             return new VisualParameters(
                 cameraX, cameraY, cameraZ, fadeStart, fadeEnd, maxAlpha, minAlpha, nextBarThickness,
-                lodEnabled, lodMinAlpha, faceShadingEnabled);
+                lodEnabled, lodMinAlpha, faceShadingEnabled, colors);
         }
 
         /** @return 只替换 LOD 策略的不可变副本；会话侧从 settings 快照注入 */
         public VisualParameters withLod(boolean nextLodEnabled, float nextLodMinAlpha) {
             return new VisualParameters(
                 cameraX, cameraY, cameraZ, fadeStart, fadeEnd, maxAlpha, minAlpha, barThickness,
-                nextLodEnabled, nextLodMinAlpha, faceShadingEnabled);
+                nextLodEnabled, nextLodMinAlpha, faceShadingEnabled, colors);
         }
 
         /** @return 只替换面朝向明暗开关的不可变副本；会话侧从 settings 快照注入 */
@@ -627,7 +639,19 @@ public class ChainPreviewMeshBuilder {
             }
             return new VisualParameters(
                 cameraX, cameraY, cameraZ, fadeStart, fadeEnd, maxAlpha, minAlpha, barThickness,
-                lodEnabled, lodMinAlpha, nextFaceShadingEnabled);
+                lodEnabled, lodMinAlpha, nextFaceShadingEnabled, colors);
+        }
+
+        public VisualParameters withColors(Colors nextColors) {
+            if (colors.equals(nextColors)) {
+                return this;
+            }
+            return new VisualParameters(cameraX, cameraY, cameraZ, fadeStart, fadeEnd, maxAlpha,
+                minAlpha, barThickness, lodEnabled, lodMinAlpha, faceShadingEnabled, nextColors);
+        }
+
+        float colorChannel(int semanticClass, int shift) {
+            return ChainPreviewShaderMath.semanticColorChannel(colors, semanticClass, shift);
         }
 
         public float getBarThickness() {
@@ -657,7 +681,7 @@ public class ChainPreviewMeshBuilder {
                 && cameraX == other.cameraX && cameraY == other.cameraY && cameraZ == other.cameraZ
                 && fadeStart == other.fadeStart && fadeEnd == other.fadeEnd
                 && maxAlpha == other.maxAlpha && minAlpha == other.minAlpha
-                && faceShadingEnabled == other.faceShadingEnabled;
+                && faceShadingEnabled == other.faceShadingEnabled && colors.equals(other.colors);
         }
 
         boolean sameLod(VisualParameters other) {
@@ -1796,9 +1820,10 @@ public class ChainPreviewMeshBuilder {
             // 三次乘法逐位等于现状；开启时与 shader 侧同表同式（字面常量 × palette 常量）。
             float shade = visuals.isFaceShadingEnabled()
                 ? faceShading(normal[0], normal[1], normal[2]) : 1.0F;
-            colors.add(BASE_RED * shade);
-            colors.add(BASE_GREEN * shade);
-            colors.add(BASE_BLUE * shade);
+            int semanticClass = semanticClassForOrder(appearOrder);
+            colors.add(visuals.colorChannel(semanticClass, 16) * shade);
+            colors.add(visuals.colorChannel(semanticClass, 8) * shade);
+            colors.add(visuals.colorChannel(semanticClass, 0) * shade);
             colors.add(alpha);
             // 顶点属性契约（真源：preview.vert 头部属性段）/语义类别表（真源：ChainPreviewSemanticClass）：semanticClass 与 appearOrder 同源（最小 incident 目标）。
             aux.add((byte) semanticClassForOrder(appearOrder));
@@ -1870,9 +1895,19 @@ public class ChainPreviewMeshBuilder {
         /** 写入 appearOrder（semanticClass 与序号同源，必须一起更新）。 */
         private void writeAppearOrder(int vertexIndex, int appearOrder) {
             int offset = vertexIndex * ChainPreviewMesh.AUX_BYTES_PER_VERTEX;
-            aux.set(offset, (byte) semanticClassForOrder(appearOrder));
+            int semanticClass = semanticClassForOrder(appearOrder);
+            aux.set(offset, (byte) semanticClass);
             aux.set(offset + 2, (byte) (appearOrder & 0xFF));
             aux.set(offset + 3, (byte) ((appearOrder >>> 8) & 0xFF));
+            int directionOffset = vertexIndex * ChainPreviewMesh.DIRECTION_BYTES_PER_VERTEX;
+            float shade = visuals.isFaceShadingEnabled() ? faceShading(
+                directionComponent(directions.get(directionOffset)),
+                directionComponent(directions.get(directionOffset + 1)),
+                directionComponent(directions.get(directionOffset + 2))) : 1.0F;
+            int colorOffset = vertexIndex * 4;
+            colors.values[colorOffset] = visuals.colorChannel(semanticClass, 16) * shade;
+            colors.values[colorOffset + 1] = visuals.colorChannel(semanticClass, 8) * shade;
+            colors.values[colorOffset + 2] = visuals.colorChannel(semanticClass, 0) * shade;
         }
 
         /**
@@ -1886,9 +1921,7 @@ public class ChainPreviewMeshBuilder {
             int offset = vertexIndex * ChainPreviewMesh.AUX_BYTES_PER_VERTEX;
             int current = (aux.get(offset + 2) & 0xFF) | ((aux.get(offset + 3) & 0xFF) << 8);
             if (current == ChainPreviewMesh.APPEAR_ORDER_UNDEFINED || appearOrder < current) {
-                aux.set(offset, (byte) semanticClassForOrder(appearOrder));
-                aux.set(offset + 2, (byte) (appearOrder & 0xFF));
-                aux.set(offset + 3, (byte) ((appearOrder >>> 8) & 0xFF));
+                writeAppearOrder(vertexIndex, appearOrder);
             }
         }
 
@@ -1942,9 +1975,12 @@ public class ChainPreviewMeshBuilder {
                 // 面朝向明暗：距离刷新（recolor）必须与全量装配用同一张亮度表，否则开明暗后
                 // 「换相机 → 颜色流丢面朝向」；方向字节是 mesh 自带的唯一方向真相源。
                 float shade = faceShadingFactor(source, vertexCursor, visuals);
-                colors[colorOffset] = BASE_RED * shade;
-                colors[colorOffset + 1] = BASE_GREEN * shade;
-                colors[colorOffset + 2] = BASE_BLUE * shade;
+                byte[] semantic = source.auxArray();
+                int semanticClass = semantic == null ? ChainPreviewSemanticClass.UNDEFINED
+                    : semantic[vertexCursor * ChainPreviewMesh.AUX_BYTES_PER_VERTEX] & 0xFF;
+                colors[colorOffset] = visuals.colorChannel(semanticClass, 16) * shade;
+                colors[colorOffset + 1] = visuals.colorChannel(semanticClass, 8) * shade;
+                colors[colorOffset + 2] = visuals.colorChannel(semanticClass, 0) * shade;
                 colors[colorOffset + 3] = alpha;
                 vertexCursor++;
             }

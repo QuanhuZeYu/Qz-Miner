@@ -10,6 +10,8 @@ import java.util.function.Function;
 import club.heiqi.qz_miner.config.QzMinerConfigSchema;
 import club.heiqi.qz_miner.chain.state.TargetRulesStatus;
 import club.heiqi.qz_miner.objectrule.ObjectRuleSet;
+import club.heiqi.uilib.host.client.gl.GlHostSurfacePage;
+import club.heiqi.uilib.host.client.gl.GlHostSurfaces;
 import club.heiqi.uilib.ui.config.ConfigKey;
 import club.heiqi.uilib.ui.config.ConfigNumberRange;
 import club.heiqi.uilib.ui.reactive.ReadableSignal;
@@ -20,7 +22,6 @@ import club.heiqi.uilib.ui.scene.control.SceneCommand;
 import club.heiqi.uilib.ui.scene.control.SceneDialog;
 import club.heiqi.uilib.ui.scene.control.SceneIconButton;
 import club.heiqi.uilib.ui.scene.control.SceneSelect;
-import club.heiqi.uilib.ui.scene.host.ScenePage;
 import club.heiqi.uilib.ui.scene.host.ScenePageContext;
 import club.heiqi.uilib.ui.scene.layout.SceneLayouts;
 import club.heiqi.uilib.ui.scene.layout.Size;
@@ -32,7 +33,7 @@ import club.heiqi.uilib.ui.settings.SettingsNavigation;
 import club.heiqi.uilib.ui.settings.SettingsTemplate;
 
 /** 页面投影业务草稿；通用字段、焦点和分类导航归 UILib。 */
-public final class MinerSettingsPage implements ScenePage {
+public final class MinerSettingsPage implements GlHostSurfacePage {
     private final ReactiveDomain domain;
     final MinerSettingsDraft draft;
     private final MinerSettingsSave saver;
@@ -72,6 +73,8 @@ public final class MinerSettingsPage implements ScenePage {
             new LinkedHashMap<ConfigKey<?>, MinerObjectRulesEditor>();
     private MinerStringListEditor toolPool;
     private MinerStringListEditor toolPriority;
+    private MinerPreviewWorkspace previewWorkspace;
+    private GlHostSurfaces surfaces;
 
     public MinerSettingsPage(ReactiveDomain domain, MinerSettingsDraft draft, MinerSettingsSave saver,
             Function<String, String> translate, Function<ConfigKey<?>, String> serverFact,
@@ -132,6 +135,9 @@ public final class MinerSettingsPage implements ScenePage {
     public void locale(String language, long resourceRevision) {
         locale(language);
         resources.set(resourceRevision);
+        if (previewWorkspace != null) {
+            previewWorkspace.resources(resourceRevision);
+        }
     }
 
     public void miningToolStatus(String status) {
@@ -170,6 +176,11 @@ public final class MinerSettingsPage implements ScenePage {
 
     @Override public void build(ScenePageContext context) {
         context.mountOwned(create(context));
+    }
+
+    @Override public void build(ScenePageContext context, GlHostSurfaces surfaces) {
+        this.surfaces = surfaces;
+        build(context);
     }
 
     public SceneNode create(ScenePageContext context) {
@@ -249,6 +260,9 @@ public final class MinerSettingsPage implements ScenePage {
 
     private SceneNode preview(ScenePageContext c) {
         SceneNode content = column();
+        previewWorkspace = new MinerPreviewWorkspace(c, draft, revision, this::update, enabled(), this::text, surfaces);
+        previewWorkspace.resources(resources.get());
+        content.add(previewWorkspace.create()).add(appearance.line());
         SceneNode preview = group("preview");
         for (ConfigKey<?> key : new ConfigKey<?>[] {QzMinerConfigSchema.CLIENT_ENABLE_PREVIEW_RENDER,
                 QzMinerConfigSchema.CLIENT_PREVIEW_MAX_RADIUS, QzMinerConfigSchema.CLIENT_PREVIEW_MAX_TARGETS,
@@ -283,6 +297,20 @@ public final class MinerSettingsPage implements ScenePage {
         content.add(appearance.label(() -> text(!roundActive.get() ? "settings.qz_miner.rules.round.next"
                 : roundBound.get() ? "settings.qz_miner.rules.round.frozen"
                 : "settings.qz_miner.rules.round.unknown").get(), 0.9f, true));
+        ReadableSignal<Object> serverValues = () -> {
+            if (!draft.access().canEdit(QzMinerConfigSchema.SERVER_OBJECT_RULES)) {
+                return targetRulesConfirmed.get() ? serverObjectRules.get().toConfig() : null;
+            }
+            revision.get();
+            return draft.value(QzMinerConfigSchema.SERVER_OBJECT_RULES);
+        };
+        ReadableSignal<Object> playerValues = () -> {
+            revision.get();
+            return draft.value(QzMinerConfigSchema.PLAYER_OBJECT_RULES);
+        };
+        content.add(new MinerRuleWorkbench(c, serverValues, playerValues, draft.access(), navigable(),
+                this::text, this::reveal).create());
+        content.add(appearance.line());
         content.add(ruleSource(c, QzMinerConfigSchema.SERVER_OBJECT_RULES, true));
         content.add(appearance.line());
         content.add(ruleSource(c, QzMinerConfigSchema.PLAYER_OBJECT_RULES, false));
@@ -350,7 +378,8 @@ public final class MinerSettingsPage implements ScenePage {
         if (!draft.access().canEdit(key)) {
             return decorate(key, readOnly(key));
         }
-        SettingsFields controls = new SettingsFields(context);
+        SettingsFields controls = new SettingsFields(context).colorLabels(colorText ->
+                text("settings.qz_miner.color." + colorText.name().toLowerCase(java.util.Locale.ROOT)).get());
         SceneNode editor;
         if (key.defaultValue() instanceof Boolean) {
             editor = controls.toggle(label(key), description(key), () -> {
@@ -368,7 +397,8 @@ public final class MinerSettingsPage implements ScenePage {
                     next -> update(key, next), enabled(), error(key.name()));
         } else if (QzMinerConfigSchema.color(key)) {
             editor = controls.color(label(key), description(key), () -> raw(key),
-                    next -> update(key, next), enabled(), error(key.name()));
+                    next -> update(key, next), enabled(), error(key.name()),
+                    rgb -> previewWorkspace.previewColor(key, rgb));
         } else if (QzMinerConfigSchema.numberRange(key) != null) {
             ConfigNumberRange range = QzMinerConfigSchema.numberRange(key);
             boolean slider = !range.integer() && range.minimum() >= 0 && range.maximum() <= 16;

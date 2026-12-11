@@ -1,6 +1,9 @@
 package club.heiqi.qz_miner.chain.client;
 
 import club.heiqi.qz_miner.Config;
+import club.heiqi.qz_miner.config.QzMinerConfigSchema;
+import club.heiqi.qz_miner.chain.client.render.ChainPreviewDrawPlan;
+import club.heiqi.uilib.ui.config.ConfigDocument;
 import club.heiqi.qz_miner.config.PreviewAnimationMode;
 import club.heiqi.qz_miner.config.PreviewAnimationPhase;
 import club.heiqi.qz_miner.config.PreviewColorSource;
@@ -416,6 +419,146 @@ public final class ChainPreviewVisualSettings {
             Config.clientPreviewFaceShading,
             clampFloat(Config.clientPreviewOrderMinBrightness, 0.0F, 1.0F, ORDER_MIN_BRIGHTNESS_FALLBACK),
             clampFloat(Config.clientPreviewInteriorDim, 0.0F, 1.0F, INTERIOR_DIM_FALLBACK));
+    }
+
+    /** 从页面已校验文档读取实例参数；不触碰 Config、全局 current 或运行轮次。 */
+    public static ChainPreviewVisualSettings fromDocument(ConfigDocument document) {
+        return new ChainPreviewVisualSettings(
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_BAR_THICKNESS).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_MIN_SCREEN_WIDTH_PX).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_DEPTH_MODE),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_ANIMATION),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_ANIMATION_PHASE),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_FADE_MODE),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_COLOR_SOURCE),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_RENDER_BACKEND),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_COLOR_CHAIN).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_COLOR_AREA).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_COLOR_INTERACT).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_COLOR_SECONDARY).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_COLOR_REMOTE).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_COLOR_TRUNCATED).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_ANIMATION_DURATION_MS).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_FADE_REFRESH_DISTANCE).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_FADE_FALLBACK_MS).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_ALPHA_FADE_START_RADIUS).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_ALPHA_FADE_END_RADIUS).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_ALPHA_START_VALUE).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_ALPHA_END_VALUE).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_LOD),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_LOD_MIN_ALPHA).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_TRUNCATION_SIGNAL),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_MAX_TARGETS_HARD_CAP).intValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_SUPPRESS_VANILLA_HIGHLIGHT),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_OUTLINE_WIDTH_PX).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_FACE_SHADING),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_ORDER_MIN_BRIGHTNESS).floatValue(),
+            document.get(QzMinerConfigSchema.CLIENT_PREVIEW_INTERIOR_DIM).floatValue());
+    }
+
+    /** 给正式宿主内容载荷的封闭纯值；它不是配置持久格式或网络协议。 */
+    public java.util.Map<String, Object> values() {
+        java.util.Map<String, Object> values = new java.util.LinkedHashMap<String, Object>();
+        values.put("barThickness", barThickness);
+        values.put("minScreenWidthPx", minScreenWidthPx);
+        values.put("depthModeId", depthModeId);
+        values.put("animationId", animationId);
+        values.put("animationPhaseId", animationPhaseId);
+        values.put("fadeModeId", fadeModeId);
+        values.put("colorSourceId", colorSourceId);
+        values.put("renderBackendId", renderBackendId);
+        values.put("colorChain", colorChain);
+        values.put("colorArea", colorArea);
+        values.put("colorInteract", colorInteract);
+        values.put("colorSecondary", colorSecondary);
+        values.put("colorRemote", colorRemote);
+        values.put("colorTruncated", colorTruncated);
+        values.put("animationDurationMs", animationDurationMs);
+        values.put("fadeRefreshDistance", fadeRefreshDistance);
+        values.put("fadeFallbackMs", fadeFallbackMs);
+        values.put("alphaFadeStartRadius", alphaFadeStartRadius);
+        values.put("alphaFadeEndRadius", alphaFadeEndRadius);
+        values.put("alphaStartValue", alphaStartValue);
+        values.put("alphaEndValue", alphaEndValue);
+        values.put("lodId", lodId);
+        values.put("lodMinAlpha", lodMinAlpha);
+        values.put("truncationSignal", truncationSignal);
+        values.put("maxTargetsHardCap", maxTargetsHardCap);
+        values.put("suppressVanillaHighlight", suppressVanillaHighlight);
+        values.put("outlineWidthPx", outlineWidthPx);
+        values.put("faceShading", faceShading);
+        values.put("orderMinBrightness", orderMinBrightness);
+        values.put("interiorDim", interiorDim);
+        return java.util.Collections.unmodifiableMap(values);
+    }
+
+    /** 只重建本实例的视觉参数，调用者按内容样式版本缓存结果。 */
+    public static ChainPreviewVisualSettings fromValues(java.util.Map<String, Object> values) {
+        return new ChainPreviewVisualSettings(
+            ((Number) values.get("barThickness")).floatValue(),
+            ((Number) values.get("minScreenWidthPx")).floatValue(),
+            ((String) values.get("depthModeId")),
+            ((String) values.get("animationId")),
+            ((String) values.get("animationPhaseId")),
+            ((String) values.get("fadeModeId")),
+            ((String) values.get("colorSourceId")),
+            ((String) values.get("renderBackendId")),
+            ((Number) values.get("colorChain")).intValue(),
+            ((Number) values.get("colorArea")).intValue(),
+            ((Number) values.get("colorInteract")).intValue(),
+            ((Number) values.get("colorSecondary")).intValue(),
+            ((Number) values.get("colorRemote")).intValue(),
+            ((Number) values.get("colorTruncated")).intValue(),
+            ((Number) values.get("animationDurationMs")).intValue(),
+            ((Number) values.get("fadeRefreshDistance")).floatValue(),
+            ((Number) values.get("fadeFallbackMs")).intValue(),
+            ((Number) values.get("alphaFadeStartRadius")).floatValue(),
+            ((Number) values.get("alphaFadeEndRadius")).floatValue(),
+            ((Number) values.get("alphaStartValue")).floatValue(),
+            ((Number) values.get("alphaEndValue")).floatValue(),
+            ((String) values.get("lodId")),
+            ((Number) values.get("lodMinAlpha")).floatValue(),
+            ((Boolean) values.get("truncationSignal")),
+            ((Number) values.get("maxTargetsHardCap")).intValue(),
+            ((Boolean) values.get("suppressVanillaHighlight")),
+            ((Number) values.get("outlineWidthPx")).floatValue(),
+            ((Boolean) values.get("faceShading")),
+            ((Number) values.get("orderMinBrightness")).floatValue(),
+            ((Number) values.get("interiorDim")).floatValue());
+    }
+
+    public ChainPreviewDrawPlan.Visuals.Colors colors() {
+        return ChainPreviewDrawPlan.Visuals.Colors.fromConfig(colorSourceId, colorChain, colorArea,
+            colorInteract, colorSecondary, colorRemote, colorTruncated);
+    }
+
+    /** 世界与样例的 CPU 构建参数使用同一映射。 */
+    public ChainPreviewMeshBuilder.VisualParameters meshParameters(double x, double y, double z) {
+        return new ChainPreviewMeshBuilder.VisualParameters(x, y, z, alphaFadeStartRadius,
+            alphaFadeEndRadius, alphaStartValue, alphaEndValue, barThickness)
+            .withLod(PreviewLodMode.AUTO.id().equals(lodId), lodMinAlpha)
+            .withFaceShading(faceShading).withColors(colors());
+    }
+
+    /** 世界与样例的后端绘制使用同一映射，不夹带相机或动画时钟。 */
+    public ChainPreviewDrawPlan.Visuals drawVisuals() {
+        ChainPreviewDrawPlan.DepthChannel depth = ChainPreviewDrawPlan.DepthChannel.XRAY;
+        if (PreviewDepthMode.OCCLUDE.id().equals(depthModeId)) {
+            depth = ChainPreviewDrawPlan.DepthChannel.OCCLUDE;
+        } else if (PreviewDepthMode.OUTLINE.id().equals(depthModeId)) {
+            depth = ChainPreviewDrawPlan.DepthChannel.OUTLINE;
+        } else if ("depthOpaque".equals(depthModeId)) {
+            depth = ChainPreviewDrawPlan.DepthChannel.DEPTH_OPAQUE;
+        }
+        return new ChainPreviewDrawPlan.Visuals(barThickness, minScreenWidthPx,
+            ChainPreviewDrawPlan.ANIMATION_COMPLETE, alphaFadeStartRadius, alphaFadeEndRadius,
+            alphaStartValue, alphaEndValue, depth, 1.0F, colors(),
+            ChainPreviewDrawPlan.Visuals.Lod.fromConfig(lodId, lodMinAlpha), false, 0.0F,
+            faceShading, orderMinBrightness, interiorDim);
+    }
+
+    public float alphaFor(float distance) {
+        return alphaFor(distance, alphaFadeStartRadius, alphaFadeEndRadius, alphaStartValue, alphaEndValue);
     }
 
     /** @return 条柱半厚（格） */

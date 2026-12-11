@@ -13,6 +13,11 @@ import club.heiqi.uilib.ui.settings.SettingsStringList;
 /** selector 只适配业务文案及结构化错误路径；有序文本的编辑与分页归 UILib。 */
 final class MinerStringListEditor {
     private final SettingsStringList list;
+    private final ScenePageContext context;
+    private final ReadableSignal<Boolean> canEdit;
+    private final Function<String, ReadableSignal<String>> text;
+    private final boolean editable;
+    private MinerSelectorCatalog.Domain domain = MinerSelectorCatalog.Domain.TOOL;
 
     MinerStringListEditor(ScenePageContext context, ReadableSignal<List<String>> values,
             Consumer<List<String>> changed, ReadableSignal<Boolean> enabled, ReadableSignal<String> title,
@@ -26,6 +31,10 @@ final class MinerStringListEditor {
             ReadableSignal<Boolean> canEdit, ReadableSignal<String> title, ReadableSignal<String> error,
             Function<String, ReadableSignal<String>> text, ReadableSignal<String> path,
             ReadableSignal<Map<String, String>> errors) {
+        this.context = context;
+        this.canEdit = canEdit;
+        this.text = text;
+        this.editable = editable;
         list = new SettingsStringList(context, values, changed)
                 .title(title)
                 .editable(editable)
@@ -42,7 +51,16 @@ final class MinerStringListEditor {
     }
 
     SceneNode create() {
-        return list.create();
+        SceneNode root = list.create();
+        if (editable) {
+            root.add(MinerObjectSelector.create(context, domain, false, canEdit, text, list::append));
+        }
+        return root;
+    }
+
+    MinerStringListEditor objects() {
+        domain = MinerSelectorCatalog.Domain.BLOCK;
+        return this;
     }
 
     boolean reveal(int index) {

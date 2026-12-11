@@ -90,7 +90,7 @@ public final class ChainPreviewFadeController {
             }
             if (phase == Phase.FADING_IN) {
                 float progress = progress(nowNanos, phaseStartNanos, fadeNanos);
-                this.alpha = progress >= 1.0F ? 1.0F : progress;
+                this.alpha = alphaForProgress(progress, false);
                 if (this.alpha >= 1.0F) {
                     this.phase = Phase.ACTIVE;
                 }
@@ -113,13 +113,19 @@ public final class ChainPreviewFadeController {
                 this.phase = Phase.IDLE;
                 this.alpha = 0.0F;
             } else {
-                this.alpha = retireStartAlpha * (1.0F - progress);
+                this.alpha = retireStartAlpha * alphaForProgress(progress, true);
             }
             return this.alpha;
         }
         // IDLE 且未激活，返回零透明度。
         this.alpha = 0.0F;
         return 0.0F;
+    }
+
+    /** 手动定位与实时状态机共用同一线性包络，不新建动画种类。 */
+    public static float alphaForProgress(float progress, boolean retiring) {
+        float normalized = Math.max(0.0F, Math.min(1.0F, progress));
+        return retiring ? 1.0F - normalized : normalized;
     }
 
     /** @return 当前相位 */

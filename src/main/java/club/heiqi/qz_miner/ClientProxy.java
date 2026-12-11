@@ -152,6 +152,7 @@ public class ClientProxy extends CommonProxy {
 
     /** 输入、连接清理与配置热发布共用既有客户端生命周期入口。 */
     private void registerClientInteraction() {
+        club.heiqi.qz_miner.client.settings.MinerRegistryChanges.register();
         autoToolSwapAdapter = new AutoToolSwapClientAdapter(
                 true,
                 new ToolSwapMinecraftFacade(),
@@ -161,6 +162,12 @@ public class ClientProxy extends CommonProxy {
         connectionListener.register();
         new ClientConfigChangeListener().register();
         new KeyListener(autoToolSwapAdapter).register();
+    }
+
+    @Override
+    public void onModIdMapping(cpw.mods.fml.common.event.FMLModIdMappingEvent event) {
+        super.onModIdMapping(event);
+        club.heiqi.qz_miner.client.settings.MinerRegistryChanges.remapped();
     }
 
     /**

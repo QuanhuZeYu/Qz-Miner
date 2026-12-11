@@ -81,6 +81,11 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
     /** 相机相对 origin 复用缓冲（double 域相减结果，每帧零分配）。 */
     private final double[] originRelative = new double[3];
     private float framePixelScale;
+    private double frameCameraX;
+    private double frameCameraY;
+    private double frameCameraZ;
+    private boolean frameCameraWarp;
+    private double frameDirectionSlack = ChainPreviewShaderMatrixMath.TRANSLATION_DIRECTION_SLACK;
     private ChainPreviewDrawPlan.Visuals commonUniformVisuals;
     private float commonUniformSpan = -1.0F;
     private boolean commonUniformDistanceFade;
@@ -313,6 +318,18 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
 
     @Override
     public void beginFrame() {
+        beginFrame(RenderManager.renderPosX, RenderManager.renderPosY, RenderManager.renderPosZ);
+        frameCameraWarp = vanillaCameraWarpActive();
+        frameDirectionSlack = translationDirectionSlack();
+    }
+
+    @Override
+    public void beginFrame(double cameraX, double cameraY, double cameraZ) {
+        frameCameraX = cameraX;
+        frameCameraY = cameraY;
+        frameCameraZ = cameraZ;
+        frameCameraWarp = false;
+        frameDirectionSlack = ChainPreviewShaderMatrixMath.TRANSLATION_DIRECTION_SLACK;
         commonUniformVisuals = null;
         if (initialized && !unavailable) {
             // 所有页和 pass 共用一个视口采样，不把 GL_VIEWPORT 查询放大到页数。
@@ -609,7 +626,7 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
      * @return 相机矩阵来源是否可信；false 表示本帧不得绘制（后端已置一次性不可用）
      */
     private boolean applyUniforms(ChainPreviewDrawPlan plan) {
-        originRelativeTo(plan, RenderManager.renderPosX, RenderManager.renderPosY, RenderManager.renderPosZ,
+        originRelativeTo(plan, frameCameraX, frameCameraY, frameCameraZ,
             originRelative);
         double originRelativeX = originRelative[0];
         double originRelativeY = originRelative[1];
@@ -705,7 +722,7 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
         // 行列式非退化）→ 线性部分刚性（三列单位长度且两两正交，挡塌缩与 2× 缩放）→ 平移列模长
         // （挡单位阵/陈旧平移）→ 平移-线性一致性（挡「平移被搬到别的轴」）。原版相机扭曲期间
         // （传送门 / 反胃）modelview 合法地非刚性，见 vanillaCameraWarpActive()。
-        boolean cameraWarpActive = vanillaCameraWarpActive();
+        boolean cameraWarpActive = frameCameraWarp;
         double expected = ChainPreviewShaderMatrixMath.magnitude(
             originRelativeX, originRelativeY, originRelativeZ);
         float actual = ChainPreviewShaderMatrixMath.translationMagnitude(modelViewMatrix);
@@ -714,7 +731,7 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
         ChainPreviewShaderMatrixMath.MatrixVerdict verdict = ChainPreviewShaderMatrixMath.verifyCameraMatrices(
             projectionMatrix, modelViewMatrix,
             originRelativeX, originRelativeY, originRelativeZ,
-            cameraWarpActive, translationDirectionSlack());
+            cameraWarpActive, frameDirectionSlack);
         if (verdict != ChainPreviewShaderMatrixMath.MatrixVerdict.TRUSTWORTHY) {
             markMatrixSourceUntrusted(describeVerdict(verdict, actual, expected));
             return false;

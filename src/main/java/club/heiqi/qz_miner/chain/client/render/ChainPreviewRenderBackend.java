@@ -29,6 +29,11 @@ public interface ChainPreviewRenderBackend {
     default void beginFrame() {
     }
 
+    /** 独立视口显式传入相机位置；不读取游戏全局相机或玩家状态。 */
+    default void beginFrame(double cameraX, double cameraY, double cameraZ) {
+        beginFrame();
+    }
+
     /**
      * 准备不可见的 back 页；旧页在提交前保持可画，失败返回 null。
      * 纯颜色刷新可共享旧页的几何缓冲，不能原地改写仍在 front 的颜色。

@@ -189,7 +189,7 @@ final class MinerObjectRulesEditor {
             rule.members.set(next);
             publish();
         }, editable, canBrowse, canEdit, text.apply("settings.qz_miner.rules.members"),
-                errorAt(() -> path.get() + ".members"), text, () -> path.get() + ".members", errors);
+                errorAt(() -> path.get() + ".members"), text, () -> path.get() + ".members", errors).objects();
         rule.memberEditor = editor;
         detail.own(() -> {
             if (rule.memberEditor == editor) {

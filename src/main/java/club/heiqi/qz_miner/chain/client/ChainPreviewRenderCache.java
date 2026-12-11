@@ -603,11 +603,7 @@ final class ChainPreviewRenderCache implements ChainPreviewState.Observer {
         }
 
         private VisualParameters toVisualParameters(ChainPreviewVisualSettings settings) {
-            return new VisualParameters(cameraX, cameraY, cameraZ, settings.getAlphaFadeStartRadius(),
-                settings.getAlphaFadeEndRadius(), settings.getAlphaStartValue(), settings.getAlphaEndValue(),
-                settings.getBarThickness())
-                .withLod(PreviewLodMode.AUTO.id().equals(settings.getLodId()), settings.getLodMinAlpha())
-                .withFaceShading(settings.isFaceShadingEnabled());
+            return settings.meshParameters(cameraX, cameraY, cameraZ);
         }
     }
 }

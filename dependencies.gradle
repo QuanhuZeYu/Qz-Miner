@@ -35,6 +35,7 @@
  */
 def uilibVersion = providers.gradleProperty("uilibVersion").get()
 def uilibCoreVersion = providers.gradleProperty("uilibCoreVersion").orElse(uilibVersion).get()
+def uilibPlatformVersion = providers.gradleProperty("uilibPlatformVersion").orElse(uilibVersion).get()
 def requiresUilibWorkspace = uilibVersion.contains("-miner-ui")
 def hasUilibRepository = project.hasProperty("uilibRepository")
 // 首次 IDE 配置可完成；真正解析未发布制品时再要求明确的仓库。
@@ -71,7 +72,10 @@ dependencies {
     testImplementation(core) { transitive = false }
     devOnlyNonPublishable(host) { transitive = false }
     testImplementation(host) { transitive = false }
-    runtimeOnlyNonPublishable("asia.quanhuzeyu.uilib:font-adapter:${uilibVersion}:java8") { transitive = false }
+    def renderer = "asia.quanhuzeyu.uilib:gl-renderer:${uilibPlatformVersion}:java8"
+    devOnlyNonPublishable(renderer) { transitive = false }
+    testImplementation(renderer) { transitive = false }
+    runtimeOnlyNonPublishable("asia.quanhuzeyu.uilib:font-adapter:${uilibPlatformVersion}:java8") { transitive = false }
 
     runtimeOnlyNonPublishable(project.elytraModpackVersion.gtnhdev("ServerUtilities"))
     runtimeOnlyNonPublishable(project.elytraModpackVersion.gtnhdev("NotEnoughItems"))

@@ -6,6 +6,7 @@ plugins {
 apply(from = "gradle/git-version.gradle")
 
 apply(from = "gradle/network-version.gradle.kts")
+apply(from = "gradle/uilib-runtime.gradle.kts")
 apply(from = "gradle/shaders.gradle.kts")
 
 // 既有全量 mesh 容量验证使用独立测试堆上限。

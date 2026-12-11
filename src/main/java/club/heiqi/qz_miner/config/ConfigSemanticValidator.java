@@ -22,9 +22,7 @@ public final class ConfigSemanticValidator {
     private ConfigSemanticValidator() { }
 
     public static ParseOutcome validate(ConfigDocument document) {
-        if (document == null || document.schema() != QzMinerConfigSchema.SCHEMA) {
-            throw new IllegalArgumentException("需要 Miner 唯一 schema 的配置文档");
-        }
+        requireSchema(document);
         Map<String, Object> typed = new LinkedHashMap<String, Object>();
         for (ConfigKey<?> key : document.schema().keys()) typed.put(key.name(), document.get(key));
         Map<String, String> errors = new LinkedHashMap<String, String>();
@@ -54,6 +52,30 @@ public final class ConfigSemanticValidator {
         validateRules(document, QzMinerConfigSchema.PLAYER_OBJECT_RULES, false, typed, errors);
         validateCrossFields(typed, errors);
         return errors.isEmpty() ? ParseOutcome.valid(new ValidatedSnapshot(typed)) : ParseOutcome.invalid(errors);
+    }
+
+    /** 已通过类型/范围校验的视觉文档只做原跨键规则；不重解析无关规则与工具集合。 */
+    public static Result validatePreview(ConfigDocument document) {
+        requireSchema(document);
+        Map<String, Object> typed = new LinkedHashMap<String, Object>();
+        ConfigKey<?>[] keys = {
+            QzMinerConfigSchema.CLIENT_PREVIEW_ALPHA_FADE_START_RADIUS,
+            QzMinerConfigSchema.CLIENT_PREVIEW_ALPHA_FADE_END_RADIUS,
+            QzMinerConfigSchema.CLIENT_PREVIEW_ALPHA_START_VALUE,
+            QzMinerConfigSchema.CLIENT_PREVIEW_ALPHA_END_VALUE
+        };
+        for (ConfigKey<?> key : keys) {
+            typed.put(key.name(), document.get(key));
+        }
+        Map<String, String> errors = new LinkedHashMap<String, String>();
+        validateCrossFields(typed, errors);
+        return new Result(errors);
+    }
+
+    private static void requireSchema(ConfigDocument document) {
+        if (document == null || document.schema() != QzMinerConfigSchema.SCHEMA) {
+            throw new IllegalArgumentException("需要 Miner 唯一 schema 的配置文档");
+        }
     }
 
     private static void validateRules(ConfigDocument document,

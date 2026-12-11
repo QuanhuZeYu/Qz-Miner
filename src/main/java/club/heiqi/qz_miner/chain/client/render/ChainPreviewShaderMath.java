@@ -555,6 +555,17 @@ public final class ChainPreviewShaderMath {
         return BUILTIN_COLOR_TABLE[paletteIndexFor(semanticClass)];
     }
 
+    /** CPU 颜色流和 shader 共用语义槽分派；单通道读取不创建逐顶点临时数组。 */
+    public static float semanticColorChannel(
+            ChainPreviewDrawPlan.Visuals.Colors colors, int semanticClass, int shift) {
+        if (!COLOR_SOURCE_CONFIG.equals(colors.getSourceId())) {
+            return builtinColorRgb(semanticClass)[shift == 16 ? 0 : shift == 8 ? 1 : 2];
+        }
+        int rgb = colorForSlot(paletteIndexFor(semanticClass), colors.getChain(), colors.getArea(),
+            colors.getInteract(), colors.getSecondary(), colors.getRemote(), colors.getTruncated());
+        return colorChannel(rgb, shift);
+    }
+
     /**
      * 语义类别 → 最终输出 RGB，逐条复刻 {@code preview.vert} 的 {@code previewSemanticColor()}。
      *

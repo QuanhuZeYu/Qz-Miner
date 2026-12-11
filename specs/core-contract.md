@@ -8,7 +8,7 @@
 
 Miner 维护 CHAIN / AREA / INTERACT / SPECIAL 的业务、服务端执行权威、网络、掉落及宿主接入；Qz-UILib 提供通用配置与 UI 能力。依赖只从 Miner 指向 UILib，业务不得复制通用框架或绕开已有抽象。
 
-运行基线为 Minecraft 1.7.10 / Forge、GTNH 2.9.0、Java 8 字节码。UILib 5.0 的 Core 与 Platform 字体适配 Java 8 经 Maven，Minecraft 1.7.10 宿主经正式 Release 或显式 Maven。构建不读取上游 classes，发布包不内嵌 UILib。内部开发组合可用 `uilibCoreVersion` 单独锁定已发布到本地 Maven 的 Core Git 派生版本；宿主与字体由 `uilibVersion` 锁定，当前为 `5.0.0-beta5-miner-ui2`，运行宿主下界保持该版本。新增设置组件只更新 Core，不要求未变更宿主伪造同版制品。正式 Release 仍由用户或 CI 执行。
+运行基线为 Minecraft 1.7.10 / Forge、GTNH 2.9.0、Java 8 字节码。UILib 5.0 的 Core 与 Platform 经明确 Java 8 Maven 坐标消费，Minecraft 1.7.10 宿主经正式 Release 或显式 Maven。构建不读取上游源码或 classes，发布包不内嵌 UILib。内部开发组合以 `uilibCoreVersion`、`uilibPlatformVersion`、`uilibVersion` 分别锁定 Core、共享绘制/字体和宿主的实际 Git 派生版本；缺少独立声明时沿原共同版本 fallback。涉及新公共能力时同步所需消费方和装配，FML 运行依赖下界由实际消费的宿主版本生成，同 major 后续版本沿 Maven 区间接受；各仓不伪造同版制品。正式 Release 仍由用户或 CI 执行。
 
 世界、worker、掉落与事务边界归[挖矿生命周期](<mining-lifecycle.md>)；权威配置与稳定文本归[配置](<configuration.md>)；客户端能力与资源归[客户端接入](<client-integration.md>)。内部类、算法、队列、parser 与事务端口不是第三方 Java API。
 

@@ -64,9 +64,20 @@ public final class ChainPreviewAnimationClock {
             this.animationU = START;
             return START;
         }
-        double progress = (double) elapsed / (double) durationNanos;
-        this.animationU = progress >= 1.0D ? COMPLETE : (float) progress;
+        this.animationU = progressFor(elapsed, durationMs);
         return this.animationU;
+    }
+
+    /** 业务回放和实时动画共用线性完成度，时间输入由各实例提供。 */
+    public static float progressFor(long elapsedNanos, int durationMs) {
+        if (durationMs <= 0) {
+            return COMPLETE;
+        }
+        if (elapsedNanos <= 0L) {
+            return START;
+        }
+        double progress = elapsedNanos / (durationMs * (double) NANOS_PER_MILLI);
+        return progress >= 1.0D ? COMPLETE : (float) progress;
     }
 
     /** @return 最近一次 {@link #advance} 的完成度 */

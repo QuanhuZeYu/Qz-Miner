@@ -6,13 +6,13 @@ import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewAnimationClock;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewBackendReadiness;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewBackendSelector;
-import club.heiqi.qz_miner.chain.client.render.ChainPreviewDepthPass;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewDrawPlan;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewFadeController;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewGlFences;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewLegacyBackend;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewOverlayPath;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewScene;
+import club.heiqi.qz_miner.chain.client.render.ChainPreviewScenePainter;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewRenderBackend;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewScaleCounters;
 import club.heiqi.qz_miner.chain.client.render.ChainPreviewShaderBackend;
@@ -28,8 +28,6 @@ import net.minecraftforge.client.event.RenderWorldLastEvent;
 import net.minecraftforge.client.event.TextureStitchEvent;
 import net.minecraftforge.common.MinecraftForge;
 
-import org.lwjgl.opengl.GL11;
-
 /**
  * 渲染线程按预算准备场景 back 页，在任何绘制 pass 前统一提交页表与 metadata。
  * WorldOverlayBackend 统一提供能力与 GL 围栏，所有页共享一个后端和 program。
@@ -38,10 +36,6 @@ import org.lwjgl.opengl.GL11;
  */
 @SideOnly(Side.CLIENT)
 public class ChainPreviewRenderer {
-
-    private static final String DEPTH_MODE_OCCLUDE = "occlude";
-    private static final String DEPTH_MODE_OUTLINE = "outline";
-    private static final String DEPTH_MODE_OPAQUE = "depthOpaque";
 
     private final ChainPreviewRenderCache renderCache;
     private final ChainPreviewScaleCounters scaleCounters = new ChainPreviewScaleCounters();
@@ -416,18 +410,6 @@ public class ChainPreviewRenderer {
         return backendFallbackReasonSnapshot;
     }
 
-    /** 页原点固定，视觉完成度和出现跨度由整代共享，不按页另起动画。 */
-    private ChainPreviewDrawPlan buildDrawPlan(
-            ChainPreviewScene.Page page, ChainPreviewDrawPlan.Visuals frameVisuals) {
-        ChainPreviewMesh mesh = page.getMesh();
-        ChainPreviewSceneUpdate metadata = scene.getMetadata();
-        return ChainPreviewDrawPlan.derive(
-            mesh, 0, mesh.getIndexCount(), null, frameVisuals, ChainPreviewDrawPlan.SEMANTIC_MASK_ALL,
-            mesh.getOriginX(), mesh.getOriginY(), mesh.getOriginZ(),
-            scaleCounters.getRebuilds(), scaleCounters.getUploads())
-            .withAppearSpan(metadata == null ? -1.0F : metadata.getMaxAppearOrder());
-    }
-
     /** 视觉参数 / 动画档位快照刷新：settings 引用未变时零分配复用。 */
     private void refreshVisualSettings() {
         ChainPreviewVisualSettings settings = renderCache.getVisualSettings();
@@ -466,45 +448,7 @@ public class ChainPreviewRenderer {
     }
 
     private static ChainPreviewDrawPlan.Visuals visualsFromSettings(ChainPreviewVisualSettings settings) {
-        return new ChainPreviewDrawPlan.Visuals(
-            settings.getBarThickness(),
-            settings.getMinScreenWidthPx(),
-            ChainPreviewDrawPlan.ANIMATION_COMPLETE,
-            settings.getAlphaFadeStartRadius(),
-            settings.getAlphaFadeEndRadius(),
-            settings.getAlphaStartValue(),
-            settings.getAlphaEndValue(),
-            mapDepthChannel(settings.getDepthModeId()),
-            1.0F,
-            ChainPreviewDrawPlan.Visuals.Colors.fromConfig(
-                settings.getColorSourceId(),
-                settings.getColorChain(),
-                settings.getColorArea(),
-                settings.getColorInteract(),
-                settings.getColorSecondary(),
-                settings.getColorRemote(),
-                settings.getColorTruncated()),
-            ChainPreviewDrawPlan.Visuals.Lod.fromConfig(
-                settings.getLodId(),
-                settings.getLodMinAlpha()),
-            false,
-            0.0F,
-            settings.isFaceShadingEnabled(),
-            settings.getOrderMinBrightness(),
-            settings.getInteriorDim());
-    }
-
-    private static ChainPreviewDrawPlan.DepthChannel mapDepthChannel(String depthModeId) {
-        if (DEPTH_MODE_OCCLUDE.equals(depthModeId)) {
-            return ChainPreviewDrawPlan.DepthChannel.OCCLUDE;
-        }
-        if (DEPTH_MODE_OUTLINE.equals(depthModeId)) {
-            return ChainPreviewDrawPlan.DepthChannel.OUTLINE;
-        }
-        if (DEPTH_MODE_OPAQUE.equals(depthModeId)) {
-            return ChainPreviewDrawPlan.DepthChannel.DEPTH_OPAQUE;
-        }
-        return ChainPreviewDrawPlan.DepthChannel.XRAY;
+        return settings.drawVisuals();
     }
 
     /** 从已发布的 ChainPreviewVisualSettings 读取本帧后端档位。 */
@@ -515,53 +459,10 @@ public class ChainPreviewRenderer {
 
     /** pass 在外、页在内；整个 pass 集合只消费提交后的同一个 front。 */
     private void drawPreview(ChainPreviewRenderBackend active, float fadeAlpha, long nowNanos) {
-        ChainPreviewDrawPlan.Visuals frameVisuals = currentVisuals(fadeAlpha, nowNanos);
-        active.beginFrame();
-        GL11.glDisable(GL11.GL_TEXTURE_2D);
-        GL11.glDisable(GL11.GL_LIGHTING);
-        GL11.glEnable(GL11.GL_CULL_FACE);
-        GL11.glFrontFace(GL11.GL_CCW);
-        GL11.glCullFace(GL11.GL_BACK);
-        GL11.glDisable(GL11.GL_ALPHA_TEST);
-        GL11.glDisable(GL11.GL_FOG);
-        GL11.glEnable(GL11.GL_BLEND);
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA);
-        GL11.glShadeModel(GL11.GL_SMOOTH);
-        GL11.glMatrixMode(GL11.GL_MODELVIEW);
-        ChainPreviewDepthPass.Pass pass = ChainPreviewDepthPass.resolvePass(
-            frameVisuals.getDepthChannel(), outlineWidthPx);
-        int stageCount = ChainPreviewDepthPass.stageCount(pass);
-        for (int stageIndex = 0; stageIndex < stageCount; stageIndex++) {
-            ChainPreviewDepthPass.Stage stage = ChainPreviewDepthPass.stage(pass, stageIndex);
-            applyDepthStage(stage);
-            boolean shell = ChainPreviewDepthPass.isOutlineShellStage(pass, stageIndex);
-            for (ChainPreviewScene.Page page : scene.pages()) {
-                ChainPreviewDrawPlan plan = buildDrawPlan(page, frameVisuals)
-                    .withOutlinePass(shell, shell ? outlineWidthPx : 0.0F)
-                    .withDistanceFade(stage.isDistanceFadeEnabled());
-                GL11.glPushMatrix();
-                try {
-                    GL11.glTranslated(
-                        (double) plan.getOriginX() - RenderManager.renderPosX,
-                        (double) plan.getOriginY() - RenderManager.renderPosY,
-                        (double) plan.getOriginZ() - RenderManager.renderPosZ);
-                    active.drawPage(page.getResource(), plan);
-                } finally {
-                    GL11.glPopMatrix();
-                }
-            }
-        }
-    }
-
-    /** 按 pass 配方施加深度状态，复用同一拓扑；XRAY 关闭深测并保持深度写入关闭。 */
-    private static void applyDepthStage(ChainPreviewDepthPass.Stage stage) {
-        if (stage.isDepthTestEnabled()) {
-            GL11.glEnable(GL11.GL_DEPTH_TEST);
-            GL11.glDepthFunc(stage.getDepthFunc());
-        } else {
-            GL11.glDisable(GL11.GL_DEPTH_TEST);
-        }
-        GL11.glDepthMask(stage.isDepthMaskEnabled());
+        ChainPreviewScenePainter.draw(
+            scene, active, currentVisuals(fadeAlpha, nowNanos), outlineWidthPx,
+            RenderManager.renderPosX, RenderManager.renderPosY, RenderManager.renderPosZ,
+            true, scaleCounters);
     }
 
     /** 清 front 与未提交事务，页资源在后续帧按预算回收。 */
