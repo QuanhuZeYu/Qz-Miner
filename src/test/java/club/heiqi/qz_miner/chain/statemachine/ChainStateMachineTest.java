@@ -86,7 +86,8 @@ public class ChainStateMachineTest {
 
     private LeftClickObserved leftClickObserved(UUID player, int gen) {
         // GT 线缆路径 hitX/Y/Z 默认 0（1.7.10 PlayerInteractEvent 左键分支未暴露命中偏移）
-        return new LeftClickObserved(player, gen, TICK, NANOS, 1, 2, 3, 0, 1, 0.0F, 0.0F, 0.0F);
+        return new LeftClickObserved(player, gen, TICK, NANOS, 1, 2, 3, 0, 1, 0.0F, 0.0F, 0.0F,
+                null, 0, TileIdentityToken.unresolved());
     }
 
     private ModeSwitched modeSwitched(int gen) {
@@ -658,7 +659,8 @@ public class ChainStateMachineTest {
         List<PlanStarted> captured = new ArrayList<PlanStarted>();
         h.bus.subscribe(PlanStarted.class, captured::add);
         LeftClickObserved lcEvent = new LeftClickObserved(
-                PLAYER_A, 0, TICK, NANOS, 11, 22, 33, 5, 2, 0.0F, 0.0F, 0.0F);
+                PLAYER_A, 0, TICK, NANOS, 11, 22, 33, 5, 2, 0.0F, 0.0F, 0.0F,
+                null, 0, TileIdentityToken.unresolved());
         drive(h, key(true));
         drive(h, lcEvent);
         Assert.assertEquals("应 publish 一条 PlanStarted", 1, captured.size());

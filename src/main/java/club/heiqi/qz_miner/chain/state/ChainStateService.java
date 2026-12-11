@@ -18,6 +18,7 @@ import club.heiqi.qz_miner.event.EventListener;
 import club.heiqi.qz_miner.event.PlayerStateEvent;
 import club.heiqi.qz_miner.event.QzEvents;
 import club.heiqi.qz_miner.network.PacketCuboidSelectionSync;
+import club.heiqi.qz_miner.network.TargetRulesNetwork;
 import club.heiqi.qz_miner.toolswap.server.AutoToolSwapServerBatchService.CloseCause;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -59,6 +60,7 @@ public final class ChainStateService {
     }
 
     public void removePlayerState(UUID playerUUID, String reason) {
+        TargetRulesNetwork.clearPlayer(playerUUID);
         finalizeAutoToolSwapLocal(playerUUID, null);
         cleanupAutoToolSwapRound(playerUUID);
         GregTechCableSessionState.clear(playerUUID);
@@ -74,6 +76,10 @@ public final class ChainStateService {
     }
 
     public void cleanupPlayerState(UUID playerUUID, EntityPlayer player, String reason, boolean removeState) {
+        TargetRulesNetwork.clearRoundBinding(playerUUID);
+        if (removeState) {
+            TargetRulesNetwork.clearPlayer(playerUUID);
+        }
         // local owner 必须先 restore/classify + publication gate，projection 与连锁运行态才可清除。
         finalizeAutoToolSwapLocal(playerUUID, player);
         cleanupAutoToolSwapRound(playerUUID);
@@ -119,6 +125,7 @@ public final class ChainStateService {
      * 缓冲仅持有玩家标识和掉落数据，存续期为当前 JVM。
      */
     public void suspendDropsOnServerStopping() {
+        TargetRulesNetwork.clearServer();
         suspendedPlayerDrops.values().forEach(buffers -> buffers.removeIf(ChainPlayerDropBuffer::isEmpty));
         suspendedPlayerDrops.entrySet().removeIf(entry -> entry.getValue().isEmpty());
         for (ChainPlayerState state : playerStates.values()) {

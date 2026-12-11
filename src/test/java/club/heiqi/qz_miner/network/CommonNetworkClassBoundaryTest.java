@@ -17,8 +17,8 @@ public class CommonNetworkClassBoundaryTest {
     public void commonProxyMethodsAcceptINetHandlerAndNoOpOnDedicated() {
         CommonProxy proxy = new CommonProxy();
         proxy.handleClientChainConfigSync(12, 345, 0, null);
-        proxy.handleClientChainPhaseSnapshot(0, 1, 2L, null);
-        proxy.handleClientObjectGroupConfigSync(1, 5L, 4L, 0, 0, true, null);
+        proxy.handleClientChainPhaseSnapshot(0, 1, 0L, 2L, null);
+        proxy.handleClientTargetRulesSync(new PacketTargetRulesSync(), null);
         proxy.handleClientAutoToolSwapRoundResult(1, 2L, 3L, 4, 5, 6L, 7L, true, null);
         proxy.handleClientAutoToolSwapActionResult(1, 2L, 3L, 4, 5, 6, 7, 8, 9L, 10L, true, null);
         proxy.handleClientAutoToolSwapRoundPhase(1, 2L, 3L, 4, 5, 6L, true, null);
@@ -29,7 +29,7 @@ public class CommonNetworkClassBoundaryTest {
 
         Method config = findMethod(CommonProxy.class, "handleClientChainConfigSync");
         Method phase = findMethod(CommonProxy.class, "handleClientChainPhaseSnapshot");
-        Method objectGroup = findMethod(CommonProxy.class, "handleClientObjectGroupConfigSync");
+        Method targetRules = findMethod(CommonProxy.class, "handleClientTargetRulesSync");
         Method autoToolRound = findMethod(CommonProxy.class, "handleClientAutoToolSwapRoundResult");
         Method autoToolAction = findMethod(CommonProxy.class, "handleClientAutoToolSwapActionResult");
         Method autoToolPhase = findMethod(CommonProxy.class, "handleClientAutoToolSwapRoundPhase");
@@ -37,7 +37,7 @@ public class CommonNetworkClassBoundaryTest {
         Method preview = findMethod(CommonProxy.class, "handleClientLootGamesMinesweeperPreview");
         assertLastParamIsINetHandler(config);
         assertLastParamIsINetHandler(phase);
-        assertLastParamIsINetHandler(objectGroup);
+        assertLastParamIsINetHandler(targetRules);
         assertLastParamIsINetHandler(autoToolRound);
         assertLastParamIsINetHandler(autoToolAction);
         assertLastParamIsINetHandler(autoToolPhase);

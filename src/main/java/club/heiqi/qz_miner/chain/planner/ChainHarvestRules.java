@@ -137,7 +137,7 @@ public final class ChainHarvestRules {
         RuleReadContext.BlockRead read = (reads == null ? RuleReadContext.live(player.worldObj) : reads).read(target);
         Block block = read.block();
         boolean validWorldTarget = block != null && block != Blocks.air && block != Blocks.bedrock
-                && !block.getMaterial().isLiquid();
+                && !block.getMaterial().isLiquid() && read.isMiningBreakable();
         if (!validWorldTarget) {
             return new HarvestEvaluation(false, block, -1, "planning-tool-not-read", "planning-deferred",
                     "planning-deferred", "world-view");
@@ -159,8 +159,10 @@ public final class ChainHarvestRules {
             return new HarvestEvaluation(false, null, -1, "not-read", "not-run", "not-run", "invalid-input");
         }
 
-        Block block = player.worldObj.getBlock(target.getX(), target.getY(), target.getZ());
-        if (block == null || block == Blocks.air || block == Blocks.bedrock || block.getMaterial().isLiquid()) {
+        RuleReadContext.BlockRead read = RuleReadContext.live(player.worldObj).read(target);
+        Block block = read.block();
+        if (block == null || block == Blocks.air || block == Blocks.bedrock
+                || block.getMaterial().isLiquid() || !read.isMiningBreakable()) {
             return new HarvestEvaluation(false, block, -1, "not-read", "not-run", "not-run", "world-view");
         }
 
@@ -184,7 +186,7 @@ public final class ChainHarvestRules {
                     "accepted");
         }
 
-        int meta = player.worldObj.getBlockMetadata(target.getX(), target.getY(), target.getZ());
+        int meta = read.metadata();
         boolean canHarvestBlock = block.canHarvestBlock(player, meta);
         return new HarvestEvaluation(canHarvestBlock, block, meta, toolSummary, "true",
                 String.valueOf(canHarvestBlock), canHarvestBlock ? "accepted" : "can-harvest-block-rejected");
@@ -199,7 +201,8 @@ public final class ChainHarvestRules {
         }
         RuleReadContext.BlockRead read = (reads == null ? RuleReadContext.live(player.worldObj) : reads).read(target);
         Block block = read.block();
-        if (block == null || block == Blocks.air || block == Blocks.bedrock || block.getMaterial().isLiquid()) {
+        if (block == null || block == Blocks.air || block == Blocks.bedrock
+                || block.getMaterial().isLiquid() || !read.isMiningBreakable()) {
             return new HarvestEvaluation(false, block, -1, "frozen-capabilities", "planning-frozen",
                     "not-run", "world-view");
         }

@@ -28,7 +28,9 @@ final class MinerStringListEditor {
     private final Signal<Integer> page;
     private final ReadableSignal<List<String>> values;
     private final Consumer<List<String>> changed;
-    private final ReadableSignal<Boolean> enabled;
+    private final ReadableSignal<Boolean> canBrowse;
+    private final ReadableSignal<Boolean> canEdit;
+    private final boolean editable;
     private final ReadableSignal<String> title;
     private final ReadableSignal<String> error;
     private final Function<String, ReadableSignal<String>> text;
@@ -54,11 +56,21 @@ final class MinerStringListEditor {
             Consumer<List<String>> changed, ReadableSignal<Boolean> enabled, ReadableSignal<String> title,
             ReadableSignal<String> error, Function<String, ReadableSignal<String>> text,
             ReadableSignal<String> path, ReadableSignal<Map<String, String>> errors) {
+        this(context, values, changed, true, enabled, enabled, title, error, text, path, errors);
+    }
+
+    MinerStringListEditor(ScenePageContext context, ReadableSignal<List<String>> values,
+            Consumer<List<String>> changed, boolean editable, ReadableSignal<Boolean> canBrowse,
+            ReadableSignal<Boolean> canEdit, ReadableSignal<String> title, ReadableSignal<String> error,
+            Function<String, ReadableSignal<String>> text, ReadableSignal<String> path,
+            ReadableSignal<Map<String, String>> errors) {
         this.context = context;
         appearance = new MinerSettingsAppearance(context);
         this.values = values;
         this.changed = changed;
-        this.enabled = enabled;
+        this.editable = editable;
+        this.canBrowse = canBrowse;
+        this.canEdit = canEdit;
         this.title = title;
         this.error = error;
         this.text = text;
@@ -87,21 +99,26 @@ final class MinerStringListEditor {
         }, entry -> entry, entry -> {
             Entry item = entry.get();
             SceneNode row = new SceneNode().axis(SceneNode.Axis.ROW).size(Size.fill(1), Size.natural()).gap(8);
-            SceneNode field = new SettingsFields(context).text(
-                    () -> String.valueOf(entries.get().indexOf(item) + 1), () -> "", item.value,
+            ReadableSignal<String> label = () -> String.valueOf(entries.get().indexOf(item) + 1);
+            SceneNode field = editable ? new SettingsFields(context).text(
+                    label, () -> "", item.value,
                     next -> {
                         item.value.set(next);
                         publish();
-                    }, enabled, () -> rowError(item));
+                    }, canEdit, () -> rowError(item))
+                    : appearance.readOnlyText(label, () -> "", item.value, canBrowse, () -> rowError(item));
             row.add(field.size(Size.fill(1), Size.natural()));
-            row.add(appearance.button(text.apply("config.qz_miner.object_group.list.move_up"),
-                    SceneCommand.of(() -> enabled.get() && entries.get().indexOf(item) > 0,
+            if (!editable) {
+                return row;
+            }
+            row.add(appearance.button(text.apply("settings.qz_miner.list.move_up"),
+                    SceneCommand.of(() -> canEdit.get() && entries.get().indexOf(item) > 0,
                             () -> move(item, -1)), Role.GHOST));
-            row.add(appearance.button(text.apply("config.qz_miner.object_group.list.move_down"),
-                    SceneCommand.of(() -> enabled.get() && entries.get().indexOf(item) < entries.get().size() - 1,
+            row.add(appearance.button(text.apply("settings.qz_miner.list.move_down"),
+                    SceneCommand.of(() -> canEdit.get() && entries.get().indexOf(item) < entries.get().size() - 1,
                             () -> move(item, 1)), Role.GHOST));
-            row.add(appearance.button(text.apply("config.qz_miner.object_group.members.remove"),
-                    SceneCommand.of(enabled, () -> {
+            row.add(appearance.button(text.apply("settings.qz_miner.list.remove"),
+                    SceneCommand.of(canEdit, () -> {
                         List<Entry> next = new ArrayList<Entry>(entries.get());
                         next.remove(item);
                         entries.set(Collections.unmodifiableList(next));
@@ -112,19 +129,21 @@ final class MinerStringListEditor {
         }));
         root.add(list);
         SceneNode actions = SceneLayouts.wrap(8);
-        actions.add(appearance.button(text.apply("config.qz_miner.object_group.members.add"),
-                SceneCommand.of(enabled, () -> {
-                    List<Entry> next = new ArrayList<Entry>(entries.get());
-                    next.add(new Entry(context.domain().signal("")));
-                    entries.set(Collections.unmodifiableList(next));
-                    page.set((next.size() - 1) / PAGE_SIZE);
-                    publish();
-                }), Role.OUTLINE));
-        actions.add(appearance.button(text.apply("config.qz_miner.object_group.members.page_prev"),
-                SceneCommand.of(() -> enabled.get() && page.get() > 0,
+        if (editable) {
+            actions.add(appearance.button(text.apply("settings.qz_miner.list.add"),
+                    SceneCommand.of(canEdit, () -> {
+                        List<Entry> next = new ArrayList<Entry>(entries.get());
+                        next.add(new Entry(context.domain().signal("")));
+                        entries.set(Collections.unmodifiableList(next));
+                        page.set((next.size() - 1) / PAGE_SIZE);
+                        publish();
+                    }), Role.OUTLINE));
+        }
+        actions.add(appearance.button(text.apply("settings.qz_miner.list.page_prev"),
+                SceneCommand.of(() -> canBrowse.get() && page.get() > 0,
                         () -> page.set(page.get() - 1)), Role.GHOST));
-        actions.add(appearance.button(text.apply("config.qz_miner.object_group.members.page_next"),
-                SceneCommand.of(() -> enabled.get() && (page.get() + 1) * PAGE_SIZE < entries.get().size(),
+        actions.add(appearance.button(text.apply("settings.qz_miner.list.page_next"),
+                SceneCommand.of(() -> canBrowse.get() && (page.get() + 1) * PAGE_SIZE < entries.get().size(),
                         () -> page.set(page.get() + 1)), Role.GHOST));
         root.add(actions);
         root.add(appearance.error(error));
@@ -147,6 +166,9 @@ final class MinerStringListEditor {
     }
 
     private void publish() {
+        if (!editable || !canEdit.get()) {
+            return;
+        }
         List<String> next = new ArrayList<String>();
         for (Entry entry : entries.get()) {
             next.add(entry.value.get());

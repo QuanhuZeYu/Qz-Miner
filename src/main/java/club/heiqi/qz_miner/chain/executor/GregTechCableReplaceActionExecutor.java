@@ -3,6 +3,7 @@ package club.heiqi.qz_miner.chain.executor;
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.mode.ChainMode;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
+import club.heiqi.qz_miner.chain.planner.TargetPolicyBlockPredicate;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
 import club.heiqi.qz_miner.compat.adapter.CableReplacementResult;
@@ -29,7 +30,12 @@ public class GregTechCableReplaceActionExecutor implements ChainActionExecutor {
 
     @Override
     public boolean canExecute(EntityPlayerMP player, ChainSession session, ChainTarget target) {
-        if (player == null || target == null) {
+        if (player == null || session == null || session.getRequest() == null || target == null
+                || player.worldObj == null) {
+            return false;
+        }
+
+        if (!TargetPolicyBlockPredicate.allowsTarget(session.getTargetPolicy(), player.worldObj, target)) {
             return false;
         }
 
@@ -53,7 +59,7 @@ public class GregTechCableReplaceActionExecutor implements ChainActionExecutor {
         if (player == null || session == null || target == null) {
             return false;
         }
-        if (MyMod.chainStateService == null) {
+        if (MyMod.chainStateService == null || !canExecute(player, session, target)) {
             return false;
         }
 
@@ -74,6 +80,11 @@ public class GregTechCableReplaceActionExecutor implements ChainActionExecutor {
 
         Integer protectedMainHandSlot = GregTechCableSessionState.getLockedMainHandSlot(session);
         int protectedSlot = protectedMainHandSlot == null ? -1 : protectedMainHandSlot.intValue();
+
+        // 库存选择回调后、adapter 世界写入前，再按当前目标身份应用冻结排除。
+        if (!TargetPolicyBlockPredicate.allowsTarget(session.getTargetPolicy(), player.worldObj, target)) {
+            return false;
+        }
 
         // adapter 使用指定物品栈和槽位原子替换，返还时跳过 protectedSlot，保留主手槽。
         CableReplacementResult result = CompatAdapters.cable().replaceCableWithoutConnections(

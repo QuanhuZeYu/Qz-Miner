@@ -1,6 +1,5 @@
 package club.heiqi.qz_miner.chain.executor;
 
-import java.util.Collections;
 import java.util.UUID;
 
 import org.junit.Assert;
@@ -17,10 +16,7 @@ import club.heiqi.qz_miner.chain.planner.ImmatureCropBlockMatcher;
 import club.heiqi.qz_miner.chain.planner.SameBlockMatcher;
 import club.heiqi.qz_miner.chain.state.ChainRequest;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
-import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
-import club.heiqi.qz_miner.objectgroup.ObjectGroup;
-import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
-import club.heiqi.qz_miner.objectgroup.ObjectGroupSelector;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
@@ -39,26 +35,12 @@ public class TargetRevalidatingBlockInteractActionExecutorStructureTest {
 
     @Test
     public void emptyExtensionsSelectSameCropAndReliableImmatureMatchers() {
-        Assert.assertTrue(matcher(ChainSubMode.INTERACT_BASE, ModeExtensionSnapshot.EMPTY)
+        Assert.assertTrue(matcher(ChainSubMode.INTERACT_BASE, TargetPolicySnapshot.EMPTY)
                 instanceof SameBlockMatcher);
-        Assert.assertTrue(matcher(ChainSubMode.INTERACT_CROP, ModeExtensionSnapshot.EMPTY)
+        Assert.assertTrue(matcher(ChainSubMode.INTERACT_CROP, TargetPolicySnapshot.EMPTY)
                 instanceof CropBlockMatcher);
         Assert.assertTrue(matcher(ChainSubMode.INTERACT_FERTILIZE_IMMATURE_CROP,
-                ModeExtensionSnapshot.EMPTY) instanceof ImmatureCropBlockMatcher);
-    }
-
-    @Test
-    public void objectGroupDecoratesOnlyLegacyBaseAndCrop() {
-        ModeExtensionSnapshot extension = ModeExtensionSnapshot.from(new ObjectGroup(
-                "interaction-extension",
-                Collections.singletonList(ObjectGroupMode.INTERACT_BASE),
-                32L,
-                Collections.singletonList(ObjectGroupSelector.single("test:block", 0))));
-
-        Assert.assertFalse(matcher(ChainSubMode.INTERACT_BASE, extension) instanceof SameBlockMatcher);
-        Assert.assertFalse(matcher(ChainSubMode.INTERACT_CROP, extension) instanceof CropBlockMatcher);
-        Assert.assertTrue(matcher(ChainSubMode.INTERACT_FERTILIZE_IMMATURE_CROP, extension)
-                instanceof ImmatureCropBlockMatcher);
+                TargetPolicySnapshot.EMPTY) instanceof ImmatureCropBlockMatcher);
     }
 
     @Test
@@ -66,13 +48,13 @@ public class TargetRevalidatingBlockInteractActionExecutorStructureTest {
         ChainRequest legacy = new ChainRequest(
                 PLAYER, ChainMode.INTERACT, ChainSubMode.INTERACT_BASE, ORIGIN);
         ChainRequest unresolved = request(
-                ChainSubMode.INTERACT_BASE, ModeExtensionSnapshot.EMPTY,
+                ChainSubMode.INTERACT_BASE, TargetPolicySnapshot.EMPTY,
                 SEED_BLOCK, TileIdentityToken.unresolved());
         ChainRequest air = request(
-                ChainSubMode.INTERACT_BASE, ModeExtensionSnapshot.EMPTY,
+                ChainSubMode.INTERACT_BASE, TargetPolicySnapshot.EMPTY,
                 Blocks.air, TileIdentityToken.absent());
         ChainRequest base = request(
-                ChainSubMode.INTERACT_BASE, ModeExtensionSnapshot.EMPTY,
+                ChainSubMode.INTERACT_BASE, TargetPolicySnapshot.EMPTY,
                 SEED_BLOCK, TileIdentityToken.absent());
 
         Assert.assertNull(TargetRevalidatingBlockInteractActionExecutor.createLiveMatcher(
@@ -86,17 +68,17 @@ public class TargetRevalidatingBlockInteractActionExecutorStructureTest {
         Assert.assertNull(TargetRevalidatingBlockInteractActionExecutor.createLiveMatcher(
                 base, ChainSubMode.INTERACT_CROP));
         Assert.assertNull(TargetRevalidatingBlockInteractActionExecutor.createLiveMatcher(
-                request(ChainSubMode.INTERACT_LIQUID_SOURCE, ModeExtensionSnapshot.EMPTY,
+                request(ChainSubMode.INTERACT_LIQUID_SOURCE, TargetPolicySnapshot.EMPTY,
                         SEED_BLOCK, TileIdentityToken.absent()),
                 ChainSubMode.INTERACT_LIQUID_SOURCE));
     }
 
-    private static ChainBlockMatcher matcher(ChainSubMode subMode, ModeExtensionSnapshot extension) {
+    private static ChainBlockMatcher matcher(ChainSubMode subMode, TargetPolicySnapshot extension) {
         return TargetRevalidatingBlockInteractActionExecutor.createLiveMatcher(
                 request(subMode, extension, SEED_BLOCK, TileIdentityToken.absent()), subMode);
     }
 
-    private static ChainRequest request(ChainSubMode subMode, ModeExtensionSnapshot extension,
+    private static ChainRequest request(ChainSubMode subMode, TargetPolicySnapshot extension,
             Block seedBlock, TileIdentityToken seedTileIdentity) {
         return new ChainRequest(
                 PLAYER,

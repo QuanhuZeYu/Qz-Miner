@@ -7,10 +7,10 @@ import java.util.Map;
 import club.heiqi.uilib.ui.config.ConfigDocument;
 import club.heiqi.uilib.ui.config.ConfigException;
 import club.heiqi.uilib.ui.config.ConfigKey;
-import club.heiqi.qz_miner.network.ObjectGroupWireConfig;
+import club.heiqi.qz_miner.network.TargetRulesWireCodec;
 import club.heiqi.qz_miner.network.MiningToolPolicyWireConfig;
-import club.heiqi.qz_miner.objectgroup.ObjectGroupParser;
-import club.heiqi.qz_miner.objectgroup.ObjectGroupRuleSet;
+import club.heiqi.qz_miner.objectrule.ObjectRuleParser;
+import club.heiqi.qz_miner.objectrule.ObjectRuleSet;
 import club.heiqi.qz_miner.toolswap.ToolSelector;
 import club.heiqi.qz_miner.toolswap.ToolSelectorParser;
 import club.heiqi.qz_miner.toolswap.MiningToolMode;
@@ -50,18 +50,27 @@ public final class ConfigSemanticValidator {
                 document.get(QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS), "client.autoToolPrioritySelectors");
         if (selectors.isValid()) typed.put("client.autoToolPrioritySelectors", selectors.selectors());
         else errors.putAll(selectors.errors());
-        ObjectGroupParser.ParseResult groups = ObjectGroupParser.parse(document.get(QzMinerConfigSchema.OBJECT_GROUPS));
-        if (groups.isValid()) {
-            try {
-                // 提交前复用 wire 编码边界校验总容量，使已落盘候选可完整同步。
-                ObjectGroupWireConfig.fromRuleSet(0L, groups.rules());
-                typed.put("client.objectGroups", groups.rules());
-            } catch (IllegalArgumentException failure) {
-                errors.put("client.objectGroups", failure.getMessage());
-            }
-        } else errors.putAll(groups.errors());
+        validateRules(document, QzMinerConfigSchema.SERVER_OBJECT_RULES, true, typed, errors);
+        validateRules(document, QzMinerConfigSchema.PLAYER_OBJECT_RULES, false, typed, errors);
         validateCrossFields(typed, errors);
         return errors.isEmpty() ? ParseOutcome.valid(new ValidatedSnapshot(typed)) : ParseOutcome.invalid(errors);
+    }
+
+    private static void validateRules(ConfigDocument document,
+            ConfigKey<java.util.List<Map<String, Object>>> key, boolean serverConstraints,
+            Map<String, Object> typed, Map<String, String> errors) {
+        ObjectRuleParser.ParseResult parsed = ObjectRuleParser.parse(document.get(key), key.name(), serverConstraints);
+        if (!parsed.isValid()) {
+            errors.putAll(parsed.errors());
+            return;
+        }
+        try {
+            // 与同步共用实际编码边界，落盘候选必须能完整传输。
+            TargetRulesWireCodec.validateRuleSection(parsed.rules());
+            typed.put(key.name(), parsed.rules());
+        } catch (IllegalArgumentException failure) {
+            errors.put(key.name(), failure.getMessage());
+        }
     }
 
     static ValidatedSnapshot requireValid(ConfigDocument document) {
@@ -217,7 +226,8 @@ public final class ConfigSemanticValidator {
         public final boolean clientPreviewExecutionProgress;
         public final boolean clientPreviewBackendDiagnostics;
         public final int clientPreviewRemoteTimeoutMs;
-        public final ObjectGroupRuleSet objectGroups;
+        private final ObjectRuleSet serverObjectRules;
+        private final ObjectRuleSet playerObjectRules;
 
         ValidatedSnapshot(Map<String, Object> typed) {
             greeting = (String) typed.get("general.greeting");
@@ -285,7 +295,16 @@ public final class ConfigSemanticValidator {
             clientPreviewBackendDiagnostics = ((Boolean) typed.get("client.clientPreviewBackendDiagnostics"))
                     .booleanValue();
             clientPreviewRemoteTimeoutMs = exactInt(typed, "client.clientPreviewRemoteTimeoutMs");
-            objectGroups = (ObjectGroupRuleSet) typed.get("client.objectGroups");
+            serverObjectRules = (ObjectRuleSet) typed.get("server.objectRules");
+            playerObjectRules = (ObjectRuleSet) typed.get("player.objectRules");
+        }
+
+        public ObjectRuleSet serverObjectRules() {
+            return serverObjectRules;
+        }
+
+        public ObjectRuleSet playerObjectRules() {
+            return playerObjectRules;
         }
 
         @SuppressWarnings("unchecked")

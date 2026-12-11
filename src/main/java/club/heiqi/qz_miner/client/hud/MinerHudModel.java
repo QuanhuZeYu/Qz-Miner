@@ -11,6 +11,7 @@ import club.heiqi.qz_miner.chain.mode.ChainMode;
 import club.heiqi.qz_miner.chain.mode.ChainModeRegistry;
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.state.ChainClientState;
+import club.heiqi.qz_miner.chain.state.TargetRulesStatus;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
 import club.heiqi.uilib.ui.reactive.ReadableSignal;
 import club.heiqi.uilib.ui.reactive.ReactiveDomain;
@@ -56,7 +57,10 @@ public final class MinerHudModel {
         if (header == next) return;
         boolean changed = header != null && next != null && (header.getPhase() != next.getPhase()
                 || header.isRemoteRequestPending() != next.isRemoteRequestPending()
-                || header.getCancelReason() != next.getCancelReason());
+                || header.getCancelReason() != next.getCancelReason()
+                || header.getTargetRulesStatus() != next.getTargetRulesStatus()
+                || header.isTargetPolicyConfirmed() != next.isTargetPolicyConfirmed()
+                || header.isTargetPolicyBindingPending() != next.isTargetPolicyBindingPending());
         if (changed || header == null && next != null && next.getPhase() != ChainPhase.IDLE) activity.set(new Object());
         header = next;
         projectStatus(); projectDetails();
@@ -75,6 +79,7 @@ public final class MinerHudModel {
         boolean nextKey = state.isChainKeyPressed();
         boolean keyChanged = key != nextKey;
         boolean knownChanged = confirmation.confirmed != known;
+        boolean rulesChanged = confirmation.rulesRevision != state.getTargetRulesRevision();
         boolean confirmationChanged = confirmation.update(state, known);
         boolean labelsChanged = !Objects.equals(locale, language) || resources != resourceRevision;
         boolean capabilitiesChanged = capabilities != capabilityRevision;
@@ -93,9 +98,12 @@ public final class MinerHudModel {
         if ((contextSeen && choiceChanged) || keyChanged) {
             Object event = new Object(); activity.set(event); navigation.set(event);
         }
+        if (contextSeen && rulesChanged) {
+            activity.set(new Object());
+        }
         key = nextKey;
         locale = language; resources = resourceRevision; capabilities = capabilityRevision;
-        if (!contextSeen || keyChanged || knownChanged || labelsChanged) projectStatus();
+        if (!contextSeen || keyChanged || knownChanged || confirmationChanged || labelsChanged) projectStatus();
         if (!contextSeen || confirmationChanged || labelsChanged) projectDetails();
         contextSeen = true;
     }
@@ -112,12 +120,17 @@ public final class MinerHudModel {
         boolean pending = header != null && header.isRemoteRequestPending();
         boolean failed = header != null && (header.getCancelReason() == ChainPreviewState.CancelReason.REMOTE_TIMEOUT
                 || header.getCancelReason() == ChainPreviewState.CancelReason.REMOTE_UNAVAILABLE);
-        armed.set(key); sustained.set(key || phase != ChainPhase.IDLE || pending); warning.set(failed);
+        boolean rulesWarning = rulesStatus() == TargetRulesStatus.REJECTED
+                || !rulesConfirmed() && (key || phase != ChainPhase.IDLE);
+        armed.set(key); sustained.set(key || phase != ChainPhase.IDLE || pending); warning.set(failed || rulesWarning);
         String currentStatus = text.apply(confirmation.confirmed ? "hud.qz_miner.phase."
                 + (key && phase == ChainPhase.IDLE ? ChainPhase.ARMED : phase).name() : "hud.qz_miner.sync.pending");
         if (failed) currentStatus += " · " + text.apply(header.getCancelReason() == ChainPreviewState.CancelReason.REMOTE_TIMEOUT
                 ? "hud.qz_miner.preview.remote.timeout" : "hud.qz_miner.preview.remote.unavailable");
         else if (pending) currentStatus += " · " + text.apply("hud.qz_miner.preview.remote.pending");
+        if (!rulesConfirmed() || rulesStatus() != TargetRulesStatus.ACCEPTED) {
+            currentStatus += " · " + rulesStatusText();
+        }
         status.set(currentStatus);
         expanded.set(key || phase != ChainPhase.IDLE || header != null && (pending
                 || header.getCancelReason() != ChainPreviewState.CancelReason.NONE));
@@ -131,11 +144,19 @@ public final class MinerHudModel {
                 + (confirmation.confirmed ? confirmation.acceptedRadius : pendingLabel));
         add(next, "blocks", "hud.qz_miner.short.blocks", confirmation.requestedBlocks + " / "
                 + (confirmation.confirmed ? confirmation.acceptedBlocks : pendingLabel));
-        add(next, "groups", "hud.qz_miner.short.groups", text.apply(confirmation.groupsAccepted
-                ? "hud.qz_miner.sync.confirmed" : "hud.qz_miner.sync.pending"));
+        add(next, "rules", "hud.qz_miner.short.rules", rulesStatusText());
         if (confirmation.confirmed && confirmation.serverMatched > 0)
             add(next, "server", "hud.qz_miner.server_recent.label", String.valueOf(confirmation.serverMatched));
         if (header != null) {
+            if (header.getPhase() != ChainPhase.IDLE) {
+                add(next, "rules-round", "hud.qz_miner.rules.round", text.apply(header.isTargetPolicyConfirmed()
+                        ? "hud.qz_miner.rules.frozen" : "hud.qz_miner.rules.binding"));
+            }
+            if (header.isTargetPolicyConfirmed() && (header.isPreviewActive() || header.getPhase() != ChainPhase.IDLE)
+                    && header.getServerRulesRevision() >= 0L && header.getPlayerRulesRevision() >= 0L) {
+                add(next, "rules-version", "hud.qz_miner.rules.version",
+                        header.getServerRulesRevision() + " / " + header.getPlayerRulesRevision());
+            }
             if (header.isPreviewActive()) add(next, "preview", "hud.qz_miner.short.preview", header.getMatchedCount() + " · "
                     + text.apply(header.isPreviewCompleted() ? "hud.qz_miner.preview.completed" : "hud.qz_miner.preview.calculating"));
             if (header.isRemoteRequestPending()) add(next, "remote", "hud.qz_miner.short.remote", text.apply("hud.qz_miner.preview.remote.pending"));
@@ -155,21 +176,52 @@ public final class MinerHudModel {
         rows.set(Collections.unmodifiableList(next));
     }
 
+    private TargetRulesStatus rulesStatus() {
+        return header == null ? confirmation.rulesStatus : header.getTargetRulesStatus();
+    }
+
+    private boolean rulesConfirmed() {
+        return header == null ? confirmation.rulesConfirmed : header.isTargetPolicyConfirmed();
+    }
+
+    private String rulesStatusText() {
+        if (header != null && header.isTargetPolicyBindingPending()) {
+            return text.apply("hud.qz_miner.rules.binding");
+        }
+        TargetRulesStatus current = rulesStatus();
+        if (!rulesConfirmed()) {
+            return text.apply(current == TargetRulesStatus.UNAVAILABLE ? "hud.qz_miner.rules.unavailable"
+                    : current == TargetRulesStatus.REJECTED ? "hud.qz_miner.rules.rejected_unconfirmed"
+                    : "hud.qz_miner.rules.awaiting");
+        }
+        return text.apply(current == TargetRulesStatus.PENDING ? "hud.qz_miner.rules.pending"
+                : current == TargetRulesStatus.REJECTED ? "hud.qz_miner.rules.rejected"
+                : "hud.qz_miner.rules.confirmed");
+    }
+
     private void add(List<Row> next, String id, String label, String value) { next.add(new Row(id, text.apply(label), value)); }
 
     /** 服务端确认与请求参数的独立事实源，不因模式邻项失效而重建明细。 */
     private static final class ConfirmationFacts {
-        boolean confirmed, groupsAccepted;
+        boolean confirmed, rulesConfirmed;
+        TargetRulesStatus rulesStatus = TargetRulesStatus.UNAVAILABLE;
+        long rulesRevision = -1L;
         int requestedRadius, acceptedRadius, requestedBlocks, acceptedBlocks, serverMatched;
 
         boolean update(ChainClientState state, boolean known) {
-            boolean nextGroups = state.isObjectGroupSyncAccepted();
+            boolean nextRules = state.hasConfirmedTargetPolicy();
+            TargetRulesStatus nextStatus = state.getTargetRulesStatus();
+            long nextRevision = state.getTargetRulesRevision();
             int rr = state.getRequestedChainRadius(), ar = state.getServerChainRadius();
             int rb = state.getRequestedChainMaxBlocks(), ab = state.getServerChainMaxBlocks();
             int matched = state.getServerMatchedTargetCount();
-            if (confirmed == known && groupsAccepted == nextGroups && requestedRadius == rr && acceptedRadius == ar
+            if (confirmed == known && rulesConfirmed == nextRules && rulesStatus == nextStatus && rulesRevision == nextRevision
+                    && requestedRadius == rr && acceptedRadius == ar
                     && requestedBlocks == rb && acceptedBlocks == ab && serverMatched == matched) return false;
-            confirmed = known; groupsAccepted = nextGroups;
+            confirmed = known;
+            rulesConfirmed = nextRules;
+            rulesStatus = nextStatus;
+            rulesRevision = nextRevision;
             requestedRadius = rr; acceptedRadius = ar; requestedBlocks = rb; acceptedBlocks = ab; serverMatched = matched;
             return true;
         }

@@ -20,6 +20,13 @@ import cpw.mods.fml.common.event.FMLPostInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 import net.minecraft.network.INetHandler;
+import net.minecraft.network.NetworkManager;
+import net.minecraft.network.NetHandlerPlayServer;
+import club.heiqi.qz_miner.network.BusinessNetworkGate;
+import club.heiqi.qz_miner.network.PacketTargetRulesSync;
+import club.heiqi.qz_miner.network.PacketTargetPolicyRoundBinding;
+import club.heiqi.qz_miner.network.TargetRulesNetwork;
+import club.heiqi.qz_miner.thread.ServerMainThreadDispatcher;
 
 public class CommonProxy {
 
@@ -77,11 +84,12 @@ public class CommonProxy {
      *
      * @param phaseOrdinal 目标态 ordinal
      * @param generation   转移后的新代际
+     * @param serverRoundId 服务端真实轮次身份，零值合法
      * @param serverTick   发布时服务端 tick（诊断）
      * @param netHandler   入包连接 identity
      */
     public void handleClientChainPhaseSnapshot(
-            int phaseOrdinal, int generation, long serverTick, INetHandler netHandler) {
+            int phaseOrdinal, int generation, long serverRoundId, long serverTick, INetHandler netHandler) {
     }
 
     /**
@@ -111,22 +119,6 @@ public class CommonProxy {
             int chainRadius, int chainMaxBlocks, int matchedTargetCount,
             int protocolVersion, int tunnelDirectionCode, boolean rawValid,
             MiningToolPolicyWireConfig miningToolPolicy, INetHandler netHandler) {
-    }
-
-    /**
-     * Dedicated server no-op；客户端实现经 connection identity 和主线程 gate 发布确认。
-     *
-     * @param protocolVersion 协议版本原始值
-     * @param requestedRevision 客户端提交对应的本地 epoch
-     * @param authoritativeRevision 服务端当前接受规则的 revision
-     * @param acceptedFlag 原始 boolean byte，语义校验在客户端主线程完成
-     * @param groupCount 服务端确认的对象组数量
-     * @param rawValid 是否完整捕获固定长度包
-     * @param netHandler 入包连接 identity
-     */
-    public void handleClientObjectGroupConfigSync(
-            int protocolVersion, long requestedRevision, long authoritativeRevision,
-            int acceptedFlag, int groupCount, boolean rawValid, INetHandler netHandler) {
     }
 
     /**
@@ -194,12 +186,46 @@ public class CommonProxy {
             boolean rawValid, INetHandler netHandler) {
     }
 
+    public boolean isBusinessNetworkReady() {
+        return false;
+    }
+
+    /** 通道撤销只关闭后续轮；已登记请求仍持有原不可变策略。 */
+    public void onBusinessChannelChanged(NetworkManager manager, boolean available) {
+        if (available || !(manager.getNetHandler() instanceof NetHandlerPlayServer)) {
+            return;
+        }
+        final java.lang.ref.WeakReference<net.minecraft.entity.player.EntityPlayerMP> endpoint =
+                new java.lang.ref.WeakReference<net.minecraft.entity.player.EntityPlayerMP>(
+                        ((NetHandlerPlayServer) manager.getNetHandler()).playerEntity);
+        ServerMainThreadDispatcher.tryRun(new Runnable() {
+            @Override
+            public void run() {
+                net.minecraft.entity.player.EntityPlayerMP player = endpoint.get();
+                if (player != null && MyMod.playerManager != null
+                        && MyMod.playerManager.getPlayer(player.getUniqueID()) == player
+                        && !BusinessNetworkGate.allows(player.playerNetServerHandler)) {
+                    if (MyMod.chainStateService != null) {
+                        MyMod.chainStateService.getOrCreatePlayerState(player.getUniqueID()).clearTargetRules();
+                    }
+                    TargetRulesNetwork.clearPlayer(player.getUniqueID());
+                }
+            }
+        });
+    }
+
+    public void handleClientTargetRulesSync(PacketTargetRulesSync message, INetHandler handler) {}
+
+    public void handleClientTargetPolicyRoundBinding(PacketTargetPolicyRoundBinding message, INetHandler handler) {}
+
     /** 注册 operator-only 配置命令及本服务端 session 唯一 hot-apply 服务。 */
     public void serverStarting(FMLServerStartingEvent event) {
+        TargetRulesNetwork.serverStarting(club.heiqi.qz_miner.config.ConfigBootstrap.currentCommittedSnapshot());
         MyMod.serverConfigHotApplyService = new ServerConfigHotApplyService(
                 new ServerConfigHotApplyService.Callbacks() {
                     @Override
                     public void publishPolicy(CommittedSnapshot committed) {
+                        TargetRulesNetwork.publishServerPolicy(committed);
                         if (MyMod.autoToolSwapServerBatchService != null) {
                             MyMod.autoToolSwapServerBatchService.publishPolicy(committed);
                         }

@@ -13,6 +13,8 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import club.heiqi.qz_miner.CommonProxy;
+import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.eventbus.ChainEventBus;
 import club.heiqi.qz_miner.chain.eventbus.event.ChainPhaseChanged;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
@@ -34,9 +36,12 @@ public class ClientConnectionLifecycleTest {
     private Object handlerB;
     private Object worldA;
     private Object worldB;
+    private CommonProxy previousProxy;
 
     @Before
     public void setUp() {
+        previousProxy = MyMod.proxy;
+        MyMod.proxy = new CommonProxy();
         ClientConnectionLifecycle.resetForTests();
         handlerA = new Object();
         handlerB = new Object();
@@ -46,7 +51,11 @@ public class ClientConnectionLifecycleTest {
 
     @After
     public void tearDown() {
-        ClientConnectionLifecycle.resetForTests();
+        try {
+            ClientConnectionLifecycle.resetForTests();
+        } finally {
+            MyMod.proxy = previousProxy;
+        }
     }
 
     @Test

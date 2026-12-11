@@ -14,12 +14,14 @@ import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
 
+import club.heiqi.qz_miner.CommonProxy;
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.state.ChainClientState;
 import club.heiqi.qz_miner.chain.state.ChainStateService;
 import club.heiqi.qz_miner.config.CommittedSnapshot;
 import club.heiqi.qz_miner.config.ConfigBootstrap;
 import club.heiqi.qz_miner.config.ConfigTestSupport;
+import club.heiqi.qz_miner.objectrule.TargetPolicy;
 
 /**
  * {@link ClientConnectionListener} 真实调度路径门禁。
@@ -47,6 +49,7 @@ public class ClientConnectionListenerTest {
     private Object worldB;
     private QueueDispatcher dispatcher;
     private ClientConnectionListener listener;
+    private CommonProxy previousProxy;
     private final List<String> actions = new ArrayList<String>();
     private final AtomicInteger inits = new AtomicInteger(0);
     private final AtomicInteger replays = new AtomicInteger(0);
@@ -55,6 +58,8 @@ public class ClientConnectionListenerTest {
 
     @Before
     public void setUp() {
+        previousProxy = MyMod.proxy;
+        MyMod.proxy = new CommonProxy();
         ClientConnectionLifecycle.resetForTests();
         handlerA = new Object();
         handlerB = new Object();
@@ -72,7 +77,11 @@ public class ClientConnectionListenerTest {
 
     @After
     public void tearDown() {
-        ClientConnectionLifecycle.resetForTests();
+        try {
+            ClientConnectionLifecycle.resetForTests();
+        } finally {
+            MyMod.proxy = previousProxy;
+        }
     }
 
     private void installHooks() {
@@ -140,14 +149,14 @@ public class ClientConnectionListenerTest {
     }
 
     /**
-     * 行为：新连接初始化必须重置 object-group 结果排序；ready replay 不得回退已接受的结果。
+     * 行为：新连接初始化必须重置 target-rules 结果排序；ready replay 不得回退已接受的结果。
      *
      * <p>用真实 {@link ChainStateService} + 真实 {@code ConfigBootstrap} 提交快照驱动生产入口，
-     * 替代原「源码里有没有 {@code beginObjectGroupSync} 字样」的文本断言。</p>
+     * 验证连接初始化与 ready replay 的实际状态。</p>
      */
     @Test
-    public void connectionInitResetsAndReadyReplayKeepsAcceptedObjectGroupResult() throws Exception {
-        File tempDir = Files.createTempDirectory("qz-miner-objectgroup-").toFile();
+    public void connectionInitResetsAndReadyReplayKeepsConfirmedTargetRules() throws Exception {
+        File tempDir = Files.createTempDirectory("qz-miner-targetrules-").toFile();
         ChainStateService previousService = MyMod.chainStateService;
         try {
             ConfigTestSupport.reset();
@@ -162,31 +171,33 @@ public class ClientConnectionListenerTest {
             CommittedSnapshot committed = ConfigBootstrap.currentCommittedSnapshot();
 
             // 旧连接留下一个已接受的权威结果
-            state.beginObjectGroupSync(41L, committed);
-            Assert.assertTrue(state.applyObjectGroupSyncResult(41L, committed.epoch, committed.epoch,
-                    true, committed.snapshot.objectGroups.groups().size()));
-            Assert.assertTrue(state.isObjectGroupSyncAccepted());
+            state.beginTargetRulesSync(41L);
+            state.registerTargetRulesRequest(41L, committed, true);
+            TargetPolicy policy = TargetPolicy.of(committed.epoch, committed.epoch,
+                    committed.snapshot.serverObjectRules(), committed.snapshot.playerObjectRules());
+            Assert.assertTrue(state.applyTargetRulesSync(41L, 1L, committed.epoch, true, true, policy));
+            Assert.assertTrue(state.hasConfirmedTargetPolicy());
 
             Object handler = new Object();
             subject.handleConnected(handler);
             queue.runAll();
             ClientConnectionLifecycle.Token token = ClientConnectionLifecycle.captureForConnection(handler);
             Assert.assertNotNull(token);
-            Assert.assertFalse("新连接初始化必须重置 object-group 结果排序",
-                    state.isObjectGroupSyncAccepted());
+            Assert.assertFalse("新连接初始化必须重置 target-rules 结果排序",
+                    state.hasConfirmedTargetPolicy());
             Assert.assertTrue("重置后不得沿用旧连接的权威结果",
-                    state.getServerObjectGroups().groups().isEmpty());
+                    state.getServerObjectRules().rules().isEmpty());
 
             // 新连接上重新确认成功：ready replay 不得把它清掉
-            Assert.assertTrue(state.applyObjectGroupSyncResult(token.connectionGeneration(),
-                    committed.epoch, committed.epoch, true,
-                    committed.snapshot.objectGroups.groups().size()));
+            state.registerTargetRulesRequest(token.connectionGeneration(), committed, true);
+            Assert.assertTrue(state.applyTargetRulesSync(token.connectionGeneration(),
+                    1L, committed.epoch, true, true, policy));
             subject.handleServerReady(token);
             queue.runAll();
-            Assert.assertTrue("ready replay 不得回退已接受的 object-group 结果",
-                    state.isObjectGroupSyncAccepted());
+            Assert.assertTrue("ready replay 不得回退已接受的 target-rules 结果",
+                    state.hasConfirmedTargetPolicy());
             Assert.assertSame("结果必须保持同一份提交规则集",
-                    committed.snapshot.objectGroups, state.getServerObjectGroups());
+                    committed.snapshot.playerObjectRules(), state.getConfirmedTargetPolicy().playerRules());
         } finally {
             MyMod.chainStateService = previousService;
             ClientConnectionLifecycle.resetForTests();
@@ -691,7 +702,7 @@ public class ClientConnectionListenerTest {
 
     /** 按名称在六个真实清理边界之一注入故障，并记录 listener 实际尝试顺序。 */
     static final class FaultInjectingCleanup implements ClientConnectionListener.CleanupActions {
-        static final String[] STEPS = {"object-group", "auto-tool-swap", "preview", "renderer", "phase", "pending"};
+        static final String[] STEPS = {"target-rules", "auto-tool-swap", "preview", "renderer", "phase", "pending"};
         private final String failedStep;
         private final boolean linkageError;
         final List<String> attempts = new ArrayList<String>();
@@ -712,7 +723,7 @@ public class ClientConnectionListenerTest {
                 throw new IllegalStateException("cleanup-step-" + failedStep);
             }
         }
-        @Override public void clearObjectGroupPending() { runStep("object-group"); }
+        @Override public void clearTargetRulesPending() { runStep("target-rules"); }
         @Override public void stopPreviewTask() { runStep("preview"); }
         @Override public void disposeRenderer() { runStep("renderer"); }
         @Override public void clearPhase() { runStep("phase"); }

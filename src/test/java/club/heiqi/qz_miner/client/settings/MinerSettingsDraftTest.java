@@ -44,17 +44,12 @@ public class MinerSettingsDraftTest {
 
     @Test public void unknownRegistryAndMetadataSetUseRealBusinessParser() {
         MinerSettingsDraft draft = draft(MinerSettingsAccess.MENU);
-        draft.set(QzMinerConfigSchema.OBJECT_GROUPS,
+        draft.set(QzMinerConfigSchema.PLAYER_OBJECT_RULES,
                 Collections.singletonList(group("unknown", "missing_mod:not_registered@[12,0,4]")));
         MinerSettingsDraft.Validation result = draft.validate();
         Assert.assertTrue(result.errors.toString(), result.valid());
         Assert.assertEquals("missing_mod:not_registered@[0,4,12]", ConfigSemanticValidator.validate(result.candidate)
-                .snapshot.objectGroups.groups().get(0).members().get(0).canonical());
-        List<Map<String, Object>> groups = new ArrayList<Map<String, Object>>();
-        groups.add(group("left", "missing_mod:not_registered@*"));
-        groups.add(group("right", "missing_mod:not_registered@4"));
-        draft.set(QzMinerConfigSchema.OBJECT_GROUPS, groups);
-        Assert.assertFalse(draft.validate().valid());
+                .snapshot.playerObjectRules().rules().get(0).members().get(0).canonical());
     }
 
     @Test public void aggregateWireLimitIsEnforcedBeforeSubmission() {
@@ -67,9 +62,9 @@ public class MinerSettingsDraftTest {
             group.put("members", members);
             groups.add(group);
         }
-        draft.set(QzMinerConfigSchema.OBJECT_GROUPS, groups);
+        draft.set(QzMinerConfigSchema.PLAYER_OBJECT_RULES, groups);
         Assert.assertFalse(draft.validate().valid());
-        Assert.assertTrue(draft.validate().errors.containsKey("client.objectGroups"));
+        Assert.assertTrue(draft.validate().errors.containsKey("player.objectRules"));
     }
 
     private static MinerSettingsDraft draft(MinerSettingsAccess access) {
@@ -78,7 +73,12 @@ public class MinerSettingsDraftTest {
     private static Map<String, Object> group(String id, String member) {
         Map<String, Object> result = new LinkedHashMap<String, Object>();
         result.put("id", id);
-        result.put("modes", Collections.singletonList("chain_base"));
+        result.put("effect", "link");
+        Map<String, Object> scope = new LinkedHashMap<String, Object>();
+        scope.put("operation", "mining");
+        scope.put("modeSelection", "selected");
+        scope.put("modes", Collections.singletonList("chain_base"));
+        result.put("scope", scope);
         result.put("members", Collections.singletonList(member));
         return result;
     }

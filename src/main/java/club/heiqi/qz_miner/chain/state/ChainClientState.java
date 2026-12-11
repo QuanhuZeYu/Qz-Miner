@@ -1,14 +1,12 @@
 package club.heiqi.qz_miner.chain.state;
 
-import java.util.Iterator;
-import java.util.LinkedHashMap;
-import java.util.Map;
-
 import club.heiqi.qz_miner.Config;
 import club.heiqi.qz_miner.chain.mode.ChainMode;
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.config.CommittedSnapshot;
-import club.heiqi.qz_miner.objectgroup.ObjectGroupRuleSet;
+import club.heiqi.qz_miner.objectrule.ObjectRuleSet;
+import club.heiqi.qz_miner.objectrule.TargetPolicy;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 
@@ -38,19 +36,26 @@ public class ChainClientState extends AbstractChainModeState {
     private volatile MiningToolPolicy acceptedMiningToolPolicy = MiningToolPolicy.heldOnly();
     private volatile long requestedMiningToolPolicyRevision = -1L;
     private volatile long acceptedMiningToolPolicyRevision = -1L;
-    private volatile ObjectGroupRuleSet serverObjectGroups = ObjectGroupRuleSet.EMPTY;
-    private volatile long serverObjectGroupRevision;
-    private volatile boolean objectGroupSyncAccepted;
-    private volatile long latestObjectGroupRequestedRevision = -1L;
-    private volatile long lastObjectGroupRequestedRevision = -1L;
-    private volatile long lastObjectGroupAuthoritativeRevision = -1L;
-    private volatile boolean hasObjectGroupSyncResult;
-    private volatile boolean lastObjectGroupResultAccepted;
-    private static final int MAX_PENDING_OBJECT_GROUP_REQUESTS = 8;
-    private long objectGroupConnectionToken = -1L;
-    private final Map<Long, ObjectGroupRequest> pendingObjectGroupRequests =
-            new LinkedHashMap<Long, ObjectGroupRequest>();
-
+    private volatile TargetPolicy confirmedTargetPolicy;
+    private volatile TargetRulesStatus targetRulesStatus = TargetRulesStatus.UNAVAILABLE;
+    private volatile long targetRulesRevision;
+    private long targetRulesConnectionToken = -1L;
+    private long requestedTargetRulesRevision = -1L;
+    private long lastTargetSyncSequence = -1L;
+    private ObjectRuleSet requestedTargetRules;
+    private TargetPolicySnapshot boundTargetPolicy;
+    private TargetPolicyRoundAnchor boundTargetAnchor;
+    private int boundGeneration = -1;
+    private int finishedTargetGeneration = -1;
+    private long boundServerRevision;
+    private long boundPlayerRevision;
+    private ChainSubMode boundSubMode;
+    private String boundSeedRegistry;
+    private int boundSeedMetadata;
+    private int resyncRequestedGeneration = -1;
+    private int missingTargetGeneration = -1;
+    private long missingTargetSinceNanos;
+    private static final long MISSING_BINDING_DELAY_NANOS = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(500L);
     public boolean isChainKeyPressed() {
         return chainKeyPressed;
     }
@@ -193,141 +198,195 @@ public class ChainClientState extends AbstractChainModeState {
         return acceptedMiningToolPolicyRevision;
     }
 
-    public ObjectGroupRuleSet getServerObjectGroups() {
-        return serverObjectGroups;
+    public boolean hasConfirmedTargetPolicy() {
+        return confirmedTargetPolicy != null;
     }
 
-    public long getServerObjectGroupRevision() {
-        return serverObjectGroupRevision;
+    public TargetPolicy getConfirmedTargetPolicy() {
+        return confirmedTargetPolicy == null ? TargetPolicy.EMPTY : confirmedTargetPolicy;
     }
 
-    public boolean isObjectGroupSyncAccepted() {
-        // 已确认旧快照仍供在途任务持有；新预览只在最新提交获确认后使用扩展。
-        return objectGroupSyncAccepted
-                && lastObjectGroupRequestedRevision >= latestObjectGroupRequestedRevision;
+    public TargetRulesStatus getTargetRulesStatus() {
+        return targetRulesStatus;
     }
 
-    /**
-     * 开始一个连接级对象组提交序列。
-     *
-     * <p>重连可能复用同一个本地配置 epoch，因此必须清空上一连接的结果排序水位；旧连接
-     * 包本身仍由 {@code ClientConnectionLifecycle} identity gate 丢弃。</p>
-     *
-     * @param connectionToken 不可复用的连接代际
-     * @param committed 同一次 Authority 提交的完整不可变快照
-     */
-    public void beginObjectGroupSync(long connectionToken, CommittedSnapshot committed) {
-        if (connectionToken <= 0L || committed == null) {
-            return;
-        }
-        objectGroupConnectionToken = connectionToken;
-        pendingObjectGroupRequests.clear();
-        latestObjectGroupRequestedRevision = -1L;
-        lastObjectGroupRequestedRevision = -1L;
-        lastObjectGroupAuthoritativeRevision = -1L;
-        hasObjectGroupSyncResult = false;
-        lastObjectGroupResultAccepted = false;
-        serverObjectGroups = ObjectGroupRuleSet.EMPTY;
-        serverObjectGroupRevision = 0L;
-        objectGroupSyncAccepted = false;
-        registerObjectGroupRequest(connectionToken, committed);
+    public long getTargetRulesRevision() {
+        return targetRulesRevision;
     }
 
-    /** 保存待确认请求的完整快照；只保留最近的有界数量。 */
-    public void registerObjectGroupRequest(long connectionToken, CommittedSnapshot committed) {
-        if (connectionToken <= 0L || committed == null || connectionToken != objectGroupConnectionToken) {
-            return;
-        }
-        latestObjectGroupRequestedRevision = Math.max(latestObjectGroupRequestedRevision, committed.epoch);
-        pendingObjectGroupRequests.put(committed.epoch,
-                new ObjectGroupRequest(connectionToken, committed));
-        while (pendingObjectGroupRequests.size() > MAX_PENDING_OBJECT_GROUP_REQUESTS) {
-            Iterator<Long> iterator = pendingObjectGroupRequests.keySet().iterator();
-            iterator.next();
-            iterator.remove();
-        }
+    public ObjectRuleSet getServerObjectRules() {
+        return getConfirmedTargetPolicy().serverRules();
     }
 
-    /**
-     * 在客户端主线程应用对象组确认。
-     *
-     * <p>结果只接受当前本地提交 epoch，并按
-     * {@code (requestedRevision, authoritativeRevision, accepted)} 严格递增；同一
-     * authoritative revision 上 accepted 胜过 rejected。这样 rev5 成功后迟到旧拒绝不会
-     * 反转状态；若拒绝先到，随后 authoritative revision 更高的成功仍可确认。</p>
-     *
-     * @return 是否实际发布了新结果
-     */
-    public boolean applyObjectGroupSyncResult(
-            long connectionToken, long requestedRevision, long authoritativeRevision,
-            boolean accepted, int groupCount) {
-        if (connectionToken <= 0L || requestedRevision < 0L || authoritativeRevision < 0L
-                || groupCount < 0 || groupCount > ObjectGroupRuleSet.MAX_GROUPS
-                || connectionToken != objectGroupConnectionToken) {
+    public long getRequestedTargetRulesRevision() {
+        return requestedTargetRulesRevision;
+    }
+
+    public void beginTargetRulesSync(long connectionToken) {
+        clearTargetRulesSync();
+        targetRulesConnectionToken = connectionToken;
+    }
+
+    /** 只有规则正文变化才创建请求；无关配置保存保持确认与呈现代际。 */
+    public boolean registerTargetRulesRequest(long connectionToken, CommittedSnapshot committed, boolean force) {
+        if (committed == null || connectionToken <= 0L || connectionToken != targetRulesConnectionToken) {
             return false;
         }
-        ObjectGroupRequest request = pendingObjectGroupRequests.get(requestedRevision);
-        if (request == null || request.connectionToken != connectionToken
-                || request.committed.epoch != requestedRevision) {
+        ObjectRuleSet rules = committed.snapshot.playerObjectRules();
+        if (!force && requestedTargetRules != null
+                && requestedTargetRules.toConfig().equals(rules.toConfig())) {
             return false;
         }
-        if (accepted && (authoritativeRevision != requestedRevision
-                || request.committed.snapshot.objectGroups.groups().size() != groupCount)) {
-            return false;
-        }
-        if (hasObjectGroupSyncResult && !isStrictlyNewerResult(
-                requestedRevision, authoritativeRevision, accepted)) {
-            return false;
-        }
-
-        lastObjectGroupRequestedRevision = requestedRevision;
-        lastObjectGroupAuthoritativeRevision = authoritativeRevision;
-        lastObjectGroupResultAccepted = accepted;
-        hasObjectGroupSyncResult = true;
-        serverObjectGroupRevision = authoritativeRevision;
-        objectGroupSyncAccepted = accepted;
-        if (accepted) {
-            serverObjectGroups = request.committed.snapshot.objectGroups;
-        }
-        pendingObjectGroupRequests.remove(requestedRevision);
+        requestedTargetRules = rules;
+        requestedTargetRulesRevision = committed.epoch;
+        targetRulesStatus = TargetRulesStatus.PENDING;
+        targetRulesRevision++;
         return true;
     }
 
-    /** 连接清理时释放 pending 请求与结果水位，按连接代际隔离 ACK。 */
-    public void clearObjectGroupSyncPending() {
-        pendingObjectGroupRequests.clear();
-        objectGroupConnectionToken = -1L;
-        hasObjectGroupSyncResult = false;
-        latestObjectGroupRequestedRevision = -1L;
-        lastObjectGroupRequestedRevision = -1L;
-        lastObjectGroupAuthoritativeRevision = -1L;
-        lastObjectGroupResultAccepted = false;
-        serverObjectGroups = ObjectGroupRuleSet.EMPTY;
-        serverObjectGroupRevision = 0L;
-        objectGroupSyncAccepted = false;
+    /** 正文及确认在连接主线程一次发布；旧确认可以服务尚在执行的轮次。 */
+    public boolean applyTargetRulesSync(long connectionToken, long sequence, long requestedRevision,
+            boolean accepted, boolean hasAccepted, TargetPolicy policy) {
+        if (connectionToken != targetRulesConnectionToken || sequence <= lastTargetSyncSequence || policy == null) {
+            return false;
+        }
+        if (hasAccepted && confirmedTargetPolicy != null
+                && (policy.serverRevision() < confirmedTargetPolicy.serverRevision()
+                    || policy.playerRevision() < confirmedTargetPolicy.playerRevision())) {
+            return false;
+        }
+        lastTargetSyncSequence = sequence;
+        if (hasAccepted) {
+            confirmedTargetPolicy = policy;
+            resolveTargetBinding(policy);
+        }
+        boolean requestedAlreadyConfirmed = hasAccepted && requestedTargetRules != null
+                && policy.playerRevision() == requestedTargetRulesRevision
+                && policy.playerRules().toConfig().equals(requestedTargetRules.toConfig());
+        if (requestedAlreadyConfirmed) {
+            // 重复片或超时拒绝不能推翻同一正文已经成功接受的事实。
+            targetRulesStatus = TargetRulesStatus.ACCEPTED;
+        } else if (requestedRevision == requestedTargetRulesRevision && !accepted) {
+            targetRulesStatus = TargetRulesStatus.REJECTED;
+        } else if (hasAccepted && policy.playerRevision() >= requestedTargetRulesRevision) {
+            targetRulesStatus = TargetRulesStatus.ACCEPTED;
+        } else if (targetRulesStatus != TargetRulesStatus.REJECTED) {
+            targetRulesStatus = TargetRulesStatus.PENDING;
+        }
+        targetRulesRevision++;
+        return true;
     }
 
-    private static final class ObjectGroupRequest {
-        private final long connectionToken;
-        private final CommittedSnapshot committed;
+    public TargetPolicySnapshot getBoundTargetPolicy(int generation) {
+        return generation == boundGeneration ? boundTargetPolicy : null;
+    }
 
-        private ObjectGroupRequest(long connectionToken, CommittedSnapshot committed) {
-            this.connectionToken = connectionToken;
-            this.committed = committed;
+    public TargetPolicyRoundAnchor getBoundTargetAnchor(int generation) {
+        return generation == boundGeneration ? boundTargetAnchor : null;
+    }
+
+    /** 小帧只引用规则版本并携带原始种子，不能用当前准星或最新确认冒充本轮。 */
+    public boolean bindTargetPolicy(int generation, long serverRevision, long playerRevision,
+            ChainSubMode subMode, String seedRegistry, int seedMetadata, TargetPolicyRoundAnchor anchor) {
+        if (generation <= finishedTargetGeneration || generation < boundGeneration || subMode == null || anchor == null) {
+            return false;
+        }
+        if (generation == boundGeneration && boundSubMode != null) {
+            return boundServerRevision == serverRevision && boundPlayerRevision == playerRevision
+                    && boundSubMode == subMode && java.util.Objects.equals(boundSeedRegistry, seedRegistry)
+                    && boundSeedMetadata == seedMetadata && anchor.equals(boundTargetAnchor) && boundTargetPolicy != null;
+        }
+        TargetPolicy previous = boundTargetPolicy == null ? null : boundTargetPolicy.policy();
+        boundGeneration = generation;
+        boundServerRevision = serverRevision;
+        boundPlayerRevision = playerRevision;
+        boundSubMode = subMode;
+        boundSeedRegistry = seedRegistry;
+        boundSeedMetadata = seedMetadata;
+        boundTargetAnchor = anchor;
+        boundTargetPolicy = null;
+        resolveTargetBinding(previous);
+        resolveTargetBinding(confirmedTargetPolicy);
+        targetRulesRevision++;
+        return boundTargetPolicy != null;
+    }
+
+    public boolean applyBoundTargetPolicy(long connectionToken, int generation, TargetPolicy policy) {
+        if (connectionToken != targetRulesConnectionToken || generation != boundGeneration
+                || generation <= finishedTargetGeneration) {
+            return false;
+        }
+        resolveTargetBinding(policy);
+        targetRulesRevision++;
+        return boundTargetPolicy != null;
+    }
+
+    public boolean shouldRequestTargetPolicyResync(int generation) {
+        if (generation != boundGeneration || generation <= finishedTargetGeneration
+                || boundTargetPolicy != null || generation == resyncRequestedGeneration) {
+            return false;
+        }
+        resyncRequestedGeneration = generation;
+        return true;
+    }
+
+    /** 常态不发包；活动阶段缺引用持续一小段时间才对该代际补同步一次。 */
+    public boolean pollMissingTargetPolicyResync(int generation, boolean active, long nowNanos) {
+        if (!active || generation <= finishedTargetGeneration || getBoundTargetPolicy(generation) != null) {
+            missingTargetGeneration = -1;
+            return false;
+        }
+        if (missingTargetGeneration != generation) {
+            missingTargetGeneration = generation;
+            missingTargetSinceNanos = nowNanos;
+            return false;
+        }
+        if (generation == resyncRequestedGeneration
+                || nowNanos - missingTargetSinceNanos < MISSING_BINDING_DELAY_NANOS) {
+            return false;
+        }
+        resyncRequestedGeneration = generation;
+        return true;
+    }
+
+    private void resolveTargetBinding(TargetPolicy policy) {
+        if (policy != null && boundSubMode != null && policy.serverRevision() == boundServerRevision
+                && policy.playerRevision() == boundPlayerRevision) {
+            boundTargetPolicy = policy.forSeed(boundSubMode, boundSeedRegistry, boundSeedMetadata);
         }
     }
 
-    private boolean isStrictlyNewerResult(long requestedRevision, long authoritativeRevision,
-            boolean accepted) {
-        if (requestedRevision != lastObjectGroupRequestedRevision) {
-            return requestedRevision > lastObjectGroupRequestedRevision;
+    public void clearTargetRoundBinding(int generation) {
+        finishedTargetGeneration = Math.max(finishedTargetGeneration, generation);
+        if (generation == boundGeneration) {
+            boundTargetPolicy = null;
+            boundTargetAnchor = null;
+            boundSubMode = null;
+            targetRulesRevision++;
         }
-        if (authoritativeRevision != lastObjectGroupAuthoritativeRevision) {
-            return authoritativeRevision > lastObjectGroupAuthoritativeRevision;
-        }
-        return accepted && !lastObjectGroupResultAccepted;
     }
 
+    public void clearTargetRoundBindings() {
+        boundTargetPolicy = null;
+        boundTargetAnchor = null;
+        boundGeneration = -1;
+        boundSubMode = null;
+        finishedTargetGeneration = -1;
+        resyncRequestedGeneration = -1;
+        missingTargetGeneration = -1;
+        missingTargetSinceNanos = 0L;
+        targetRulesRevision++;
+    }
+
+    public void clearTargetRulesSync() {
+        confirmedTargetPolicy = null;
+        requestedTargetRules = null;
+        targetRulesConnectionToken = -1L;
+        requestedTargetRulesRevision = -1L;
+        lastTargetSyncSequence = -1L;
+        targetRulesStatus = TargetRulesStatus.UNAVAILABLE;
+        clearTargetRoundBindings();
+    }
     public boolean isChainActiveDisplay() {
         // 此处提供本机按键状态，HUD 另订阅 ClientPhaseProjection 组合任务阶段。
         return chainKeyPressed;

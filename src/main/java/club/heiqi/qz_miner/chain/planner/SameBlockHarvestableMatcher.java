@@ -79,10 +79,16 @@ public class SameBlockHarvestableMatcher implements ChainBlockMatcher {
 
     @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
-        if (!classifier.matches(player, target)) {
-            return false;
-        }
+        return matchesSimilarity(player, target) && matchesDomain(player, target);
+    }
 
+    @Override
+    public boolean matchesSimilarity(EntityPlayer player, ChainTarget target) {
+        return classifier.matches(player, target);
+    }
+
+    @Override
+    public boolean matchesDomain(EntityPlayer player, ChainTarget target) {
         ChainHarvestRules.HarvestEvaluation evaluation = harvestEvaluator.evaluate(player, target,
                 diagnostics != null && diagnostics.isTracking(target));
         evaluation.record(diagnostics, target);

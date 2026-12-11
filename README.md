@@ -8,7 +8,9 @@
 - 配置：编辑 `config/qz_miner.yaml`；服务端权限等级 4 可使用 `/qzminer config list|get|set|reload`。
 - 工具：默认只用触发本轮的手持工具，失效后结束连锁。需要续挖时，在设置中选择备用工具模式并填写工具池；服务端可关闭借用，优先列表只对已授权工具排序。
 
-当前分支消费尚未发布的 UILib `5.0.0-beta5-miner-ui2`。仓库优先使用 `-PuilibRepository=<Maven URI>` 或 `UILIB_REPOSITORY`，工作站默认依次发现根 `.local/maven`、`build/uilib-maven`、`build/maven`；Core、Platform 与 Minecraft 宿主须已按所选同版发布到该仓。外部 CI 必须配置仓库变量 `UILIB_REPOSITORY`，单独检出也可显式传入相同参数。配置页提供数值/HEX 编辑、名称/路径搜索和错误定位，保存更改后可继续编辑；HUD 子页应用回同一草稿，主设置保存时才落盘。对象组成员保留文本 selector 编辑。客户端与服务端统一使用 `5.6.x`；旧工具开关和排序配置保留，升级后的玩家工具策略默认仅手持。
+对象规则统一使用 `server.objectRules` 与 `player.objectRules`：服务器只作排除约束，玩家可设置原始种子联动或追加排除。每条规则声明用途、操作范围和 selector 成员；联动重叠可合并，排除始终优先。已保存、服务器确认和当前轮采用分别表达，本轮保持启动策略，更新影响后续轮。旧 `client.objectGroups` 格式退出；升级配置需明确改写，非法文档保留原文并报错。
+
+当前分支消费尚未发布的 UILib `5.0.0-beta5-miner-ui2`。仓库优先使用 `-PuilibRepository=<Maven URI>` 或 `UILIB_REPOSITORY`，工作站默认依次发现根 `.local/maven`、`build/uilib-maven`、`build/maven`；Core、Platform 与 Minecraft 宿主须已按所选同版发布到该仓。外部 CI 必须配置仓库变量 `UILIB_REPOSITORY`，单独检出也可显式传入相同参数。配置页提供数值/HEX 编辑、名称/路径搜索和错误定位，保存更改后可继续编辑；HUD 子页应用回同一草稿，主设置保存时才落盘。规则成员支持 canonical 文本编辑。当前新业务通道为 `qz_miner_v2`，对端未注册时不发送业务消息；正式发布须使用新的 minor 区间，构建版本仍由 Git 唯一派生。
 
 `./gradlew versionInfo` 显示实际构建版本；数字 tag 后的提交由 Git 派生距离与哈希，dirty 构建附内容指纹，无数字 tag 使用 `0.0.0-dev-g<sha>`。正式发布先执行 `./gradlew verifyReleaseVersion -PreleaseTag=<tag>`，要求 clean、精确 annotated 数字 tag；自身版本统一消费 Git 结果。
 

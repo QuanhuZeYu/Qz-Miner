@@ -41,7 +41,6 @@ public class QzMiner56WireContractTest {
         Assert.assertEquals(12, PacketChainConfigSync.LEGACY_PAYLOAD_BYTES);
         Assert.assertEquals(2, PacketChainConfigSync.DIRECTION_PROTOCOL_VERSION);
         Assert.assertEquals(20, PacketChainConfigSync.EXTENDED_PAYLOAD_BYTES);
-        Assert.assertEquals(2, ObjectGroupWireConfig.PROTOCOL_VERSION);
         Assert.assertEquals(14, ChainSubMode.AREA_CUBOID_CLEAR.ordinal());
         assertCodes(new int[] {3, 4}, AutoToolSwapAction.values());
         assertCodes(new int[] {1, 2, 4, 5, 6, 7}, AutoToolSwapRoundState.values());
@@ -233,32 +232,6 @@ public class QzMiner56WireContractTest {
         Assert.assertEquals(3, decodedLegacy.matchedTargetCount);
         Assert.assertEquals(0, decodedLegacy.protocolVersion);
         Assert.assertEquals(0, decodedLegacy.tunnelDirectionCode);
-    }
-
-    @Test
-    public void objectGroupV2MatchesLiteralVariableFixtureBothWays() {
-        byte[] fixture = hex(
-                "00000002"
-              + "0102030405060708"
-              + "00000001"
-              + "000161"
-              + "0000000000000001"
-              + "00000001"
-              + "000178");
-        ByteBuf input = Unpooled.wrappedBuffer(fixture);
-        ObjectGroupWireConfig decoded = ObjectGroupWireConfig.read(input);
-        Assert.assertTrue(decoded.isValid());
-        Assert.assertEquals(0, input.readableBytes());
-        Assert.assertEquals(2, decoded.protocolVersion());
-        Assert.assertEquals(0x0102030405060708L, decoded.revision());
-        Assert.assertEquals(1, decoded.groups().size());
-        Assert.assertEquals("a", decoded.groups().get(0).id());
-        Assert.assertEquals(1L, decoded.groups().get(0).modeMask());
-        Assert.assertEquals("x", decoded.groups().get(0).members().get(0));
-
-        ByteBuf encoded = Unpooled.buffer();
-        decoded.write(encoded);
-        Assert.assertArrayEquals(fixture, bytes(encoded));
     }
 
     @Test

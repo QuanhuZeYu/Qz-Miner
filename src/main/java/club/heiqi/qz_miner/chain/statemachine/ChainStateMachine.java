@@ -155,7 +155,7 @@ public class ChainStateMachine {
     }
 
     /**
-     * GT 线缆左键观测触发规划；种子由规划桥读取仍在世界中的方块。
+     * GT 线缆左键观测触发规划；传播原事件窗口冻结的种子身份。
      * Forge 1.7.10 左键事件缺少命中偏移，线缆规划使用缺省值。
      */
     private void onLeftClickObserved(LeftClickObserved event) {
@@ -164,15 +164,14 @@ public class ChainStateMachine {
         if (slot.phase == ChainPhase.ARMED) {
             int nextGen = slot.generation + 1;
             applyTransition(slot, slot.phase, ChainPhase.PLANNING, event, nextGen);
-            // 广播左键规划上下文及事件命中偏移。
-            // 左键路径块仍在世界，seed 传 null/0 由 bridge 走 WorldBlockSeedResolver 兜底
+            // 延迟规划只使用原始身份，当前实体仅在主线程复核后辅助装配。
             bus.publish(new PlanStarted(
                     event.getPlayerUUID(), event.getServerRoundId(), nextGen,
                     event.getServerTick(), ChainTickSource.nowNanos(),
                     event.getX(), event.getY(), event.getZ(),
                     event.getDimensionId(), event.getSideHit(),
                     event.getHitX(), event.getHitY(), event.getHitZ(),
-                    null, 0));
+                    event.getSeedBlock(), event.getSeedMeta(), event.getSeedTileIdentity()));
         } else {
             logIllegalDrop(event, slot.phase, ChainPhase.PLANNING);
         }

@@ -9,27 +9,47 @@ import net.minecraft.init.Blocks;
  */
 public class CropBlockMatcher implements ChainBlockMatcher {
 
+    private final RuleReadContext reads;
+
+    public CropBlockMatcher() {
+        this(null);
+    }
+
+    private CropBlockMatcher(RuleReadContext reads) {
+        this.reads = reads;
+    }
+
     @Override
     public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
-        return (player, target) -> matches(player, target, reads);
+        return new CropBlockMatcher(reads);
     }
 
     @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
-        return matches(player, target, RuleReadContext.live(player == null ? null : player.worldObj));
+        return matchesDomain(player, target) && matchesSimilarity(player, target);
     }
 
-    private boolean matches(EntityPlayer player, ChainTarget target, RuleReadContext reads) {
-        if (player == null || target == null) {
+    @Override
+    public boolean matchesDomain(EntityPlayer player, ChainTarget target) {
+        if (player == null || player.worldObj == null || target == null) {
             return false;
         }
 
-        RuleReadContext.BlockRead read = reads.read(target);
+        RuleReadContext.BlockRead read = source(player).read(target);
         Block block = read.block();
         if (block == null || block == Blocks.air || block.getMaterial().isLiquid()) {
             return false;
         }
 
-        return read.isCrop();
+        return true;
+    }
+
+    @Override
+    public boolean matchesSimilarity(EntityPlayer player, ChainTarget target) {
+        return player != null && target != null && source(player).read(target).isCrop();
+    }
+
+    private RuleReadContext source(EntityPlayer player) {
+        return reads == null ? RuleReadContext.live(player.worldObj) : reads;
     }
 }

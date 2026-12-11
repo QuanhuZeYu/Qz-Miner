@@ -26,9 +26,9 @@ public class ClientPhaseProjectionSubscriber {
     /**
      * 收到投影事件：更新容器（仅客户端主线程 drain 调用）。
      *
-     * @param event 进态广播投影事件（携带 to phase + generation + serverTick）
+     * @param event 进态广播投影事件（携带 phase、generation、serverRoundId 与 serverTick）
      */
     private void onPhaseProjected(ChainPhaseChanged event) {
-        projection.update(event.getToPhase(), event.getGeneration(), event.getServerTick());
+        projection.update(event.getToPhase(), event.getGeneration(), event.getServerRoundId(), event.getServerTick());
     }
 }

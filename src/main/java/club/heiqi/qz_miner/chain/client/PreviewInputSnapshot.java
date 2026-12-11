@@ -4,8 +4,11 @@ import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.mode.ChainMode;
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
+import club.heiqi.qz_miner.chain.selection.CuboidBounds;
+import club.heiqi.qz_miner.chain.state.TargetPolicyRoundAnchor;
 import club.heiqi.qz_miner.config.CommittedSnapshot;
 import club.heiqi.qz_miner.config.ConfigBootstrap;
+import club.heiqi.qz_miner.objectrule.TargetPolicy;
 
 /**
  * 冻结世界、目标、模式、空间参数、视觉设置与配置代际的预览输入快照。
@@ -23,7 +26,8 @@ public final class PreviewInputSnapshot {
     private final int maxTargets;
     private final ChainPreviewVisualSettings visualSettings;
     private final long configRevision;
-    private final long objectGroupRevision;
+    private final TargetPolicy targetPolicy;
+    private final TargetPolicyRoundAnchor requestAnchor;
 
     /**
      * 显式构造（生产侧由 ChainPreviewController 采样后构造）。
@@ -36,8 +40,8 @@ public final class PreviewInputSnapshot {
      * @param radius 生效预览半径
      * @param maxTargets 生效预览上限
      * @param visualSettings 当前视觉设置快照（值比较）
-     * @param configRevision 配置 revision（0 = 未接线）
-     * @param objectGroupRevision 对象组 revision（0 = 无）
+     * @param configRevision 启动预览时的配置提交 epoch（无提交为 0）
+     * @param targetPolicy 本代已确认的完整目标策略（null = 未确认）
      */
     public PreviewInputSnapshot(
             Object world,
@@ -49,7 +53,24 @@ public final class PreviewInputSnapshot {
             int maxTargets,
             ChainPreviewVisualSettings visualSettings,
             long configRevision,
-            long objectGroupRevision) {
+            TargetPolicy targetPolicy) {
+        this(world, target, concreteFace, mode, subMode, radius, maxTargets, visualSettings, configRevision,
+                targetPolicy, null);
+    }
+
+    /** 冻结完整请求空间证据；缺 anchor 的调用方仍可比较输入，但不能据此重建服务端活动轮。 */
+    public PreviewInputSnapshot(
+            Object world,
+            ChainTarget target,
+            int concreteFace,
+            ChainMode mode,
+            ChainSubMode subMode,
+            int radius,
+            int maxTargets,
+            ChainPreviewVisualSettings visualSettings,
+            long configRevision,
+            TargetPolicy targetPolicy,
+            TargetPolicyRoundAnchor requestAnchor) {
         this.world = world;
         this.target = target;
         this.concreteFace = concreteFace;
@@ -59,7 +80,17 @@ public final class PreviewInputSnapshot {
         this.maxTargets = maxTargets;
         this.visualSettings = visualSettings;
         this.configRevision = configRevision;
-        this.objectGroupRevision = objectGroupRevision;
+        this.targetPolicy = targetPolicy;
+        this.requestAnchor = requestAnchor;
+    }
+
+    /** 只替换规则确认身份，继续持有本轮冻结的目标、空间与配置来源。 */
+    PreviewInputSnapshot withTargetPolicy(TargetPolicy policy) {
+        if (targetPolicy == policy) {
+            return this;
+        }
+        return new PreviewInputSnapshot(world, target, concreteFace, mode, subMode, radius, maxTargets,
+                visualSettings, configRevision, policy, requestAnchor);
     }
 
     /** @return 世界引用（引用身份） */
@@ -102,14 +133,19 @@ public final class PreviewInputSnapshot {
         return visualSettings;
     }
 
-    /** @return 配置 revision（0 = 未接线） */
+    /** @return 启动预览时冻结的配置提交 epoch（无提交为 0） */
     public long getConfigRevision() {
         return configRevision;
     }
 
-    /** @return 对象组 revision */
-    public long getObjectGroupRevision() {
-        return objectGroupRevision;
+    /** @return 本代已确认的完整目标策略 */
+    public TargetPolicy getTargetPolicy() {
+        return targetPolicy;
+    }
+
+    /** @return 预览接受输入时冻结的全量请求空间身份，不是显示收窄范围。 */
+    public TargetPolicyRoundAnchor getRequestAnchor() {
+        return requestAnchor;
     }
 
     /**
@@ -127,7 +163,8 @@ public final class PreviewInputSnapshot {
             || radius != other.radius
             || maxTargets != other.maxTargets
             || configRevision != other.configRevision
-            || objectGroupRevision != other.objectGroupRevision
+            || targetPolicy != other.targetPolicy
+            || !sameRequestBounds(requestAnchor, other.requestAnchor)
             || !settingsEquals(visualSettings, other.visualSettings);
     }
 
@@ -150,7 +187,8 @@ public final class PreviewInputSnapshot {
             && radius == that.radius
             && maxTargets == that.maxTargets
             && configRevision == that.configRevision
-            && objectGroupRevision == that.objectGroupRevision
+            && targetPolicy == that.targetPolicy
+            && java.util.Objects.equals(requestAnchor, that.requestAnchor)
             && mode == that.mode
             && subMode == that.subMode
             && targetEquals(target, that.target)
@@ -168,7 +206,8 @@ public final class PreviewInputSnapshot {
         result = 31 * result + maxTargets;
         result = 31 * result + (visualSettings == null ? 0 : visualSettings.hashCode());
         result = 31 * result + (int) (configRevision ^ (configRevision >>> 32));
-        result = 31 * result + (int) (objectGroupRevision ^ (objectGroupRevision >>> 32));
+        result = 31 * result + System.identityHashCode(targetPolicy);
+        result = 31 * result + (requestAnchor == null ? 0 : requestAnchor.hashCode());
         return result;
     }
 
@@ -183,7 +222,7 @@ public final class PreviewInputSnapshot {
             + ", maxTargets=" + maxTargets
             + ", settings=" + visualSettings
             + ", configRev=" + configRevision
-            + ", objectGroupRev=" + objectGroupRevision
+            + ", targetPolicy=" + targetPolicy
             + '}';
     }
 
@@ -199,7 +238,7 @@ public final class PreviewInputSnapshot {
      * @param maxTargets 本 tick 生效上限
      * @param visualSettings 本 tick 视觉设置快照
      * @param configRevision 本 tick 配置 revision
-     * @param objectGroupRevision 本 tick 对象组 revision
+     * @param targetPolicy 本 tick 已确认的完整目标策略
      * @return 是否需要立即换 generation（语义变化不走抖动窗口）
      */
     public static boolean semanticIdentityDiffers(
@@ -212,7 +251,7 @@ public final class PreviewInputSnapshot {
             int maxTargets,
             ChainPreviewVisualSettings visualSettings,
             long configRevision,
-            long objectGroupRevision) {
+            TargetPolicy targetPolicy) {
         if (current == null) {
             return true;
         }
@@ -223,7 +262,7 @@ public final class PreviewInputSnapshot {
             || current.radius != radius
             || current.maxTargets != maxTargets
             || current.configRevision != configRevision
-            || current.objectGroupRevision != objectGroupRevision
+            || current.targetPolicy != targetPolicy
             || !settingsEquals(current.visualSettings, visualSettings);
     }
 
@@ -238,17 +277,39 @@ public final class PreviewInputSnapshot {
         return current == null || !targetEquals(current.target, target);
     }
 
+    /** 全量请求界限变化立即换代；目标坐标仍交由原去抖窗口处理。 */
+    static boolean requestBoundsDiffer(PreviewInputSnapshot current, int dimensionId,
+            int requestedRadius, int requestedMaxBlocks, CuboidBounds cuboidBounds) {
+        TargetPolicyRoundAnchor anchor = current == null ? null : current.requestAnchor;
+        return anchor == null || anchor.getDimensionId() != dimensionId
+                || anchor.getRequestedChainRadius() != requestedRadius
+                || anchor.getRequestedChainMaxBlocks() != requestedMaxBlocks
+                || !java.util.Objects.equals(anchor.getCuboidBounds(), cuboidBounds);
+    }
+
+    private static boolean sameRequestBounds(TargetPolicyRoundAnchor first, TargetPolicyRoundAnchor second) {
+        if (first == second) {
+            return true;
+        }
+        return first != null && second != null && first.getDimensionId() == second.getDimensionId()
+                && first.getRequestedChainRadius() == second.getRequestedChainRadius()
+                && first.getRequestedChainMaxBlocks() == second.getRequestedChainMaxBlocks()
+                && java.util.Objects.equals(first.getCuboidBounds(), second.getCuboidBounds());
+    }
+
     /** @return 当前配置 revision（ConfigBootstrap 提交 epoch；无提交为 0） */
     public static long currentConfigRevision() {
         CommittedSnapshot committed = ConfigBootstrap.currentCommittedSnapshot();
         return committed == null ? 0L : committed.epoch;
     }
 
-    /** @return 当前对象组 revision（客户端状态未初始化时为 0） */
-    public static long currentObjectGroupRevision() {
-        return MyMod.chainStateService == null
-            ? 0L
-            : MyMod.chainStateService.getClientState().getServerObjectGroupRevision();
+    /** @return 当前已确认的完整目标策略；首次确认前返回 null，pending/rejected 保留旧确认。 */
+    public static TargetPolicy currentTargetPolicy() {
+        if (MyMod.chainStateService == null
+                || !MyMod.chainStateService.getClientState().hasConfirmedTargetPolicy()) {
+            return null;
+        }
+        return MyMod.chainStateService.getClientState().getConfirmedTargetPolicy();
     }
 
     private static boolean targetEquals(ChainTarget a, ChainTarget b) {

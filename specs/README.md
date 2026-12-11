@@ -6,5 +6,5 @@
 | --- | --- |
 | [核心职责](<core-contract.md>) | 职责、依赖、公共兼容与证据边界 |
 | [挖矿生命周期](<mining-lifecycle.md>) | 规划与执行、协作停止、资产与清理 |
-| [配置](<configuration.md>) | 权威值、保存发布、命令与对象组 |
+| [配置](<configuration.md>) | 权威值、保存发布、命令与对象规则 |
 | [客户端接入](<client-integration.md>) | 输入、世界预览、连接与资源生命周期 |

@@ -11,23 +11,35 @@ import net.minecraft.init.Blocks;
  */
 public final class ImmatureCropBlockMatcher implements ChainBlockMatcher {
 
+    private final RuleReadContext reads;
+
+    public ImmatureCropBlockMatcher() {
+        this(null);
+    }
+
+    private ImmatureCropBlockMatcher(RuleReadContext reads) {
+        this.reads = reads;
+    }
+
     @Override
     public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
-        return (player, target) -> matches(player, target, reads);
+        return new ImmatureCropBlockMatcher(reads);
     }
 
     @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
-        return matches(player, target, RuleReadContext.live(player == null ? null : player.worldObj));
+        return matchesDomain(player, target);
     }
 
-    private boolean matches(EntityPlayer player, ChainTarget target, RuleReadContext reads) {
+    @Override
+    public boolean matchesDomain(EntityPlayer player, ChainTarget target) {
         if (player == null || target == null || player.worldObj == null) {
             return false;
         }
 
         try {
-            RuleReadContext.BlockRead read = reads.read(target);
+            RuleReadContext source = reads == null ? RuleReadContext.live(player.worldObj) : reads;
+            RuleReadContext.BlockRead read = source.read(target);
             Block block = read.block();
             if (block == null || block == Blocks.air || block.getMaterial().isLiquid()) {
                 return false;

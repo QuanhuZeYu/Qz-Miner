@@ -38,6 +38,7 @@ public class ChainStateProjectionBridge {
         PacketChainPhaseSnapshot packet = new PacketChainPhaseSnapshot(
                 event.getToPhaseOrdinal(),
                 event.getGeneration(),
+                event.getServerRoundId(),
                 event.getServerTick());
         MyMod.networkMain.network.sendTo(packet, (EntityPlayerMP) player);
     }

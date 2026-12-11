@@ -10,8 +10,6 @@ import club.heiqi.qz_miner.config.ConfigSemanticValidator.ValidatedSnapshot;
 import club.heiqi.qz_miner.network.PacketChainConfigRequest;
 import club.heiqi.qz_miner.network.PacketChainModeSwitch;
 import club.heiqi.qz_miner.network.PacketChainSubModeSwitch;
-import club.heiqi.qz_miner.network.PacketObjectGroupConfigRequest;
-import club.heiqi.qz_miner.network.ObjectGroupWireConfig;
 import cpw.mods.fml.client.FMLClientHandler;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -47,7 +45,7 @@ public class ClientConnectionListener {
 
     /** 生命周期清理子项边界；生产调用真实资源，测试可逐项注入故障。 */
     interface CleanupActions {
-        void clearObjectGroupPending();
+        void clearTargetRulesPending();
         void stopPreviewTask();
         void disposeRenderer();
         void clearPhase();
@@ -192,6 +190,19 @@ public class ClientConnectionListener {
         });
     }
 
+    /** REGISTER 只恢复发送能力，不能抢占合法 S2C 的 endpoint-ready 证据。 */
+    public void handleBusinessChannelAvailable(final ClientConnectionLifecycle.Token token) {
+        if (!ClientConnectionLifecycle.isServerReady(token)) {
+            return;
+        }
+        dispatcher.run(new Runnable() {
+            @Override
+            public void run() {
+                runReadyReplay(token);
+            }
+        });
+    }
+
     /**
      * 断线：仅 handler 为当前连接且 active 时转 inactive 并排队 cleanup。
      * 迟到/重复 disconnect no-op，不调度新清理。
@@ -214,7 +225,7 @@ public class ClientConnectionListener {
                     @Override
                     public void run() {
                         // 受控主线程 callback（lifecycle monitor 内）：禁阻塞、禁反向 lifecycle 入口
-                        clearObjectGroupSyncPendingIsolated();
+                        clearTargetRulesSyncIsolated();
                         cleanupLifecycleResources("client-disconnect");
                     }
                 });
@@ -320,7 +331,7 @@ public class ClientConnectionListener {
             @Override
             public void run() {
                 // 受控主线程 callback（lifecycle monitor 内）：禁阻塞、禁反向 lifecycle 入口
-                clearObjectGroupSyncPendingIsolated();
+                clearTargetRulesSyncIsolated();
                 cleanupLifecycleResources("connection-takeover");
                 initializeConnectionState(token);
                 ClientConnectionLifecycle.markConnectionInitComplete(token);
@@ -340,6 +351,10 @@ public class ClientConnectionListener {
     }
 
     private void replayIfReady(ClientConnectionLifecycle.Token token) {
+        // 通道未开放时不消耗回放资格，后续真实 REGISTER 事件会再次触发。
+        if (replayHookForTests == null && !MyMod.proxy.isBusinessNetworkReady()) {
+            return;
+        }
         if (!ClientConnectionLifecycle.claimReadyReplay(token)) {
             return;
         }
@@ -348,11 +363,7 @@ public class ClientConnectionListener {
             return;
         }
         CommittedSnapshot committed = ConfigBootstrap.currentCommittedSnapshot();
-        if (MyMod.chainStateService != null) {
-            MyMod.chainStateService.getClientState().registerObjectGroupRequest(
-                    token.connectionGeneration(), committed);
-        }
-        sendCurrentConnectionMirror(token, committed);
+        sendCurrentConnectionMirror(token, committed, "endpoint-ready");
     }
 
     /**
@@ -389,11 +400,11 @@ public class ClientConnectionListener {
         if (MyMod.chainStateService == null) {
             return;
         }
-        // 一个连接初始化只捕获一次，revision、rules、groupCount 必须来自同一提交包装。
+        // 一个连接初始化只捕获一次，规则正文与 revision 来自同一提交包装。
         final CommittedSnapshot committed = ConfigBootstrap.currentCommittedSnapshot();
         final ValidatedSnapshot snapshot = committed.snapshot;
-        MyMod.chainStateService.getClientState().beginObjectGroupSync(
-                connectionToken.connectionGeneration(), committed);
+        MyMod.chainStateService.getClientState().beginTargetRulesSync(
+                connectionToken.connectionGeneration());
         MyMod.chainStateService.setClientRequestedChainConfig(snapshot.chainRadius, snapshot.chainMaxBlocks);
         // 只改必要客户端投影：server radius/maxBlocks 回落本地 snapshot，matchedCount 清零
         MyMod.chainStateService.getClientState().setServerChainRadius(snapshot.chainRadius);
@@ -402,13 +413,16 @@ public class ClientConnectionListener {
         MyMod.chainStateService.getClientState().resetAcceptedTunnelDirectionSource();
         MyMod.chainStateService.getClientState().resetAcceptedMiningToolPolicy();
 
-        sendCurrentConnectionMirror(connectionToken, committed);
+        sendCurrentConnectionMirror(connectionToken, committed, "connection-init");
     }
 
-    /** 用同一个 committed snapshot 按固定顺序发送完整连接镜像。 */
+    /** 连接事件完整镜像必须强制发送；此前 best-effort 上传可能早于服务端 endpoint 登记。 */
     private void sendCurrentConnectionMirror(ClientConnectionLifecycle.Token connectionToken,
-            CommittedSnapshot committed) {
+            CommittedSnapshot committed, String reason) {
         if (MyMod.chainStateService == null || MyMod.networkMain == null || committed == null) {
+            return;
+        }
+        if (!MyMod.proxy.isBusinessNetworkReady()) {
             return;
         }
         final ValidatedSnapshot snapshot = committed.snapshot;
@@ -420,8 +434,9 @@ public class ClientConnectionListener {
         MyMod.networkMain.network.sendToServer(new PacketChainConfigRequest(
                 snapshot.chainRadius, snapshot.chainMaxBlocks, snapshot.tunnelDirectionSource,
                 snapshot.miningToolPolicy, committed.epoch));
-        MyMod.networkMain.network.sendToServer(new PacketObjectGroupConfigRequest(
-                ObjectGroupWireConfig.fromRuleSet(committed.epoch, snapshot.objectGroups)));
+        ClientConfigChangeListener.syncClientTargetRules(committed, true);
+        MyMod.LOG.debug("[TargetRules] 已发送连接规则镜像 connection={} revision={} reason={}",
+                Long.valueOf(connectionToken.connectionGeneration()), Long.valueOf(committed.epoch), reason);
     }
 
     /**
@@ -433,6 +448,9 @@ public class ClientConnectionListener {
      * @param reason 清理原因
      */
     void cleanupLifecycleResources(String reason) {
+        if (MyMod.chainStateService != null) {
+            MyMod.chainStateService.getClientState().clearTargetRoundBindings();
+        }
         if (cleanupHookForTests != null) {
             runCleanupStep("test-hook", new Runnable() { @Override public void run() {
                 cleanupHookForTests.accept(reason);
@@ -497,7 +515,7 @@ public class ClientConnectionListener {
     }
 
     /** 连接接管或断开时清掉旧连接的对象组请求记录。 */
-    private void clearObjectGroupSyncPendingIsolated() {
+    private void clearTargetRulesSyncIsolated() {
         runCleanupStep("mining-tool-policy", new Runnable() {
             @Override
             public void run() {
@@ -506,9 +524,9 @@ public class ClientConnectionListener {
                 }
             }
         });
-        runCleanupStep("object-group-pending", new Runnable() { @Override public void run() {
-            if (cleanupActions != null) cleanupActions.clearObjectGroupPending();
-            else if (MyMod.chainStateService != null) MyMod.chainStateService.getClientState().clearObjectGroupSyncPending();
+        runCleanupStep("target-rules-pending", new Runnable() { @Override public void run() {
+            if (cleanupActions != null) cleanupActions.clearTargetRulesPending();
+            else if (MyMod.chainStateService != null) MyMod.chainStateService.getClientState().clearTargetRulesSync();
         }});
     }
 }

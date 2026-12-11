@@ -22,12 +22,20 @@ public final class QzMinerConfigSchema {
     private static final Map<ConfigKey<?>, ConfigNumberRange> NUMBERS =
             new java.util.LinkedHashMap<ConfigKey<?>, ConfigNumberRange>();
 
-    private static final ConfigCodec<Map<String, Object>> OBJECT_GROUP_CODEC =
+    private static final ConfigCodec<Map<String, Object>> RULE_SCOPE_CODEC =
             ConfigCodecs.<Map<String, Object>>object()
-                    .requiredField("id", ConfigCodecs.STRING, group -> (String) group.get("id"))
+                    .requiredField("operation", ConfigCodecs.STRING, scope -> (String) scope.get("operation"))
+                    .requiredField("modeSelection", ConfigCodecs.STRING, scope -> (String) scope.get("modeSelection"))
                     .field("modes", ConfigCodecs.STRING_LIST, Collections.<String>emptyList(),
-                            group -> group.containsKey("modes") ? stringList(group.get("modes")) : Collections.<String>emptyList())
-                    .requiredField("members", ConfigCodecs.STRING_LIST, group -> stringList(group.get("members")))
+                            scope -> scope.containsKey("modes") ? stringList(scope.get("modes")) : Collections.<String>emptyList())
+                    .build(values -> values);
+
+    private static final ConfigCodec<Map<String, Object>> OBJECT_RULE_CODEC =
+            ConfigCodecs.<Map<String, Object>>object()
+                    .requiredField("id", ConfigCodecs.STRING, rule -> (String) rule.get("id"))
+                    .requiredField("effect", ConfigCodecs.STRING, rule -> (String) rule.get("effect"))
+                    .requiredField("scope", RULE_SCOPE_CODEC, rule -> objectMap(rule.get("scope")))
+                    .requiredField("members", ConfigCodecs.STRING_LIST, rule -> stringList(rule.get("members")))
                     .build(values -> values);
 
     public static final ConfigKey<String> GREETING =
@@ -220,8 +228,13 @@ public final class QzMinerConfigSchema {
     public static final ConfigKey<Double> CLIENT_PREVIEW_REMOTE_TIMEOUT_MS =
             number("client.clientPreviewRemoteTimeoutMs", QzMinerConfigDefaults.CLIENT_PREVIEW_REMOTE_TIMEOUT_MS, 250, 60000, true).withComment("远端预览请求超时（毫秒），合法 250..60000；超时丢弃陈旧响应并清预览激活");
 
-    public static final ConfigKey<List<Map<String, Object>>> OBJECT_GROUPS =
-            new ConfigKey<List<Map<String, Object>>>("client.objectGroups", ConfigCodecs.listOf(OBJECT_GROUP_CODEC), QzMinerConfigDefaults.objectGroups()).withComment("按组标识和适用模式组织连锁挖掘对象");
+    public static final ConfigKey<List<Map<String, Object>>> SERVER_OBJECT_RULES =
+            new ConfigKey<List<Map<String, Object>>>("server.objectRules", ConfigCodecs.listOf(OBJECT_RULE_CODEC),
+                    QzMinerConfigDefaults.objectRules()).withComment("服务器目标约束；仅支持 exclude，个人规则不能解除");
+
+    public static final ConfigKey<List<Map<String, Object>>> PLAYER_OBJECT_RULES =
+            new ConfigKey<List<Map<String, Object>>>("player.objectRules", ConfigCodecs.listOf(OBJECT_RULE_CODEC),
+                    QzMinerConfigDefaults.objectRules()).withComment("个人目标规则；link 扩展匹配，exclude 最终否决");
 
     public static final ConfigKey<Boolean> HUD_ENABLED =
             new ConfigKey<Boolean>("client.hudEnabled", ConfigCodecs.BOOLEAN, true).withComment("显示 Miner 状态 HUD");
@@ -292,7 +305,7 @@ public final class QzMinerConfigSchema {
             CLIENT_PREVIEW_EXECUTION_PROGRESS,
             CLIENT_PREVIEW_BACKEND_DIAGNOSTICS,
             CLIENT_PREVIEW_REMOTE_TIMEOUT_MS,
-            OBJECT_GROUPS, HUD_ENABLED, HUD_ANCHOR, HUD_OFFSET_X, HUD_OFFSET_Y, HUD_SCALE);
+            SERVER_OBJECT_RULES, PLAYER_OBJECT_RULES, HUD_ENABLED, HUD_ANCHOR, HUD_OFFSET_X, HUD_OFFSET_Y, HUD_SCALE);
 
     /** 命令与显式旧配置导入共用路径解析，返回的始终是已声明实例。 */
     public static ConfigKey<?> key(String path) {
@@ -335,5 +348,10 @@ public final class QzMinerConfigSchema {
     @SuppressWarnings("unchecked")
     private static List<String> stringList(Object value) {
         return (List<String>) value;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> objectMap(Object value) {
+        return (Map<String, Object>) value;
     }
 }

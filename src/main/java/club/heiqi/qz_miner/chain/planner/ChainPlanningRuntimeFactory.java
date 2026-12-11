@@ -80,7 +80,7 @@ public final class ChainPlanningRuntimeFactory {
             session.getRequest().getSubMode(),
             effectiveRadius,
             effectiveMaxBlocks,
-            session.getTraversalTargets(), session.getRequest().getModeExtension());
+            session.getTraversalTargets(), session.getRequest().getTargetPolicy());
 
         searchContext.setRuleReads(new LoadedPlanningWorldView(world, session, searchContext));
         ChainPlanningRuntime runtime = createRuntime(player, session, searchContext, session.getRequest().getMode(), diagnostics,
@@ -106,7 +106,7 @@ public final class ChainPlanningRuntimeFactory {
             session.getRequest().getSubMode(),
             maxRadius,
             maxTargets,
-            new ConcurrentLinkedQueue<ChainTarget>(), session.getRequest().getModeExtension());
+            new ConcurrentLinkedQueue<ChainTarget>(), session.getRequest().getTargetPolicy());
 
         PlanningToolCapabilitySnapshot capabilitySnapshot = captureToolCapabilitiesForMode(player, session);
         ChainBlockMatcher mainMatcher = createMainPreviewMatcher(player, session, searchContext, capabilitySnapshot);
@@ -128,8 +128,9 @@ public final class ChainPlanningRuntimeFactory {
         ChainBlockMatcher matcher = definition.createMatcher(new ChainResolverContext(player, session, searchContext));
         ChainHarvestRules.HarvestEvaluator evaluator = selectPlanningEvaluator(mode, capabilitySnapshot);
         if (matcher == null || evaluator == null) return null;
-        return decorateModeExtensionMatcher(searchContext, bindMatcherPlanning(matcher, evaluator, null),
-                null, evaluator, RuleReadContext.live(searchContext.getWorld()));
+        RuleReadContext reads = RuleReadContext.live(searchContext.getWorld());
+        return decorateTargetPolicyMatcher(searchContext,
+                bindMatcherPlanning(matcher, evaluator, null).withRuleReads(reads), reads);
     }
 
     private static ChainPlanningRuntime createRuntime(
@@ -237,7 +238,7 @@ public final class ChainPlanningRuntimeFactory {
      * @param candidateFilter 原始 candidate filter
      * @param matcher 原始 matcher
      * @param diagnostics 当前 planning round 诊断器
-     * @return 绑定、模式扩展和最终诊断包装后的不可变装配结果
+     * @return 绑定、目标策略和最终诊断包装后的不可变装配结果
      */
     static DiagnosticAssembly assembleDiagnosticRuntime(ChainSearchContext searchContext,
             ChainCandidateFilter candidateFilter, ChainBlockMatcher matcher, PlanningDiagnostics diagnostics) {
@@ -245,46 +246,22 @@ public final class ChainPlanningRuntimeFactory {
                 ChainHarvestRules.DEFAULT_EVALUATOR);
     }
 
-    /** 生产 runtime 使用的原子装配接缝；同一 evaluator 同时约束原 matcher 与对象组扩展。 */
+    /** 生产 runtime 使用的原子装配接缝；同一 evaluator 同时约束原 matcher 与联动匹配。 */
     static DiagnosticAssembly assembleDiagnosticRuntime(ChainSearchContext searchContext,
             ChainCandidateFilter candidateFilter, ChainBlockMatcher matcher, PlanningDiagnostics diagnostics,
             ChainHarvestRules.HarvestEvaluator planningEvaluator) {
         ChainBlockMatcher boundMatcher = bindMatcherPlanning(matcher, planningEvaluator, diagnostics);
-        ChainBlockMatcher decoratedMatcher = decorateModeExtensionMatcher(
-                searchContext, boundMatcher, diagnostics, planningEvaluator);
+        ChainBlockMatcher decoratedMatcher = decorateTargetPolicyMatcher(
+                searchContext, boundMatcher, searchContext.getRuleReads());
         return new DiagnosticAssembly(decorateCandidateFilterWithDiagnostics(candidateFilter, diagnostics),
                 decorateMatcherWithDiagnostics(decoratedMatcher, diagnostics));
     }
 
-    /**
-     * 为模式扩展装饰器复用同一诊断接缝；无诊断或非采掘模式保持原装饰路径。
-     */
-    private static ChainBlockMatcher decorateModeExtensionMatcher(final ChainSearchContext searchContext,
-            ChainBlockMatcher matcher, final PlanningDiagnostics diagnostics,
-            final ChainHarvestRules.HarvestEvaluator planningEvaluator) {
-        return decorateModeExtensionMatcher(searchContext, matcher, diagnostics, planningEvaluator, searchContext.getRuleReads());
-    }
-
-    private static ChainBlockMatcher decorateModeExtensionMatcher(final ChainSearchContext searchContext,
-            ChainBlockMatcher matcher, final PlanningDiagnostics diagnostics,
-            final ChainHarvestRules.HarvestEvaluator planningEvaluator, final RuleReadContext reads) {
-        final ChainSubMode subMode = searchContext.getSubMode();
-        final FrozenModePredicate extension = searchContext.getFrozenModePredicate();
-        if (extension == null || extension.snapshot().isEmpty() || !isHarvestSubMode(subMode)) {
-            return ModeExtensionMatcherDecorator.decorateMatcher(subMode, matcher, extension, reads);
-        }
-        final ChainHarvestRules.HarvestEvaluator evaluator = planningEvaluator == null
-                ? ChainHarvestRules.DEFAULT_EVALUATOR : planningEvaluator;
-        return ModeExtensionMatcherDecorator.decorateMatcher(subMode, matcher,
-                (currentPlayer, target) -> currentPlayer != null
-                        && extension.matchesRead(reads, target),
-                (currentPlayer, target) -> {
-                    ChainHarvestRules.HarvestEvaluation evaluation = evaluator.evaluate(currentPlayer, target,
-                            diagnostics != null && diagnostics.isTracking(target));
-                    evaluation.record(diagnostics, target);
-                    return evaluation.isAccepted();
-                },
-                (currentPlayer, target) -> false);
+    /** 模式工厂的既有 matcher 只向统一策略暴露硬门与相似性，不另造模式分派。 */
+    private static ChainBlockMatcher decorateTargetPolicyMatcher(ChainSearchContext searchContext,
+            ChainBlockMatcher matcher, RuleReadContext reads) {
+        return TargetPolicyMatcherDecorator.decorateMatcher(searchContext.getSubMode(), matcher,
+                searchContext.getTargetPredicate(), reads);
     }
 
     /** 最终 matcher 诊断包装只观察单次业务返回值，不重复调用原 matcher。 */
@@ -300,15 +277,6 @@ public final class ChainPlanningRuntimeFactory {
         };
     }
 
-    /** @return 是否为会执行共享采掘门的正式子模式。 */
-    private static boolean isHarvestSubMode(ChainSubMode subMode) {
-        return subMode == ChainSubMode.CHAIN_BASE
-                || subMode == ChainSubMode.CHAIN_ORE
-                || subMode == ChainSubMode.CHAIN_LOGGING
-                || subMode == ChainSubMode.AREA_SAME_BLOCK
-                || subMode == ChainSubMode.AREA_ORE;
-    }
-
     private static ChainSearchContext createSearchContext(
         World world,
         BlockSeedSnapshot seedSnapshot,
@@ -316,7 +284,7 @@ public final class ChainPlanningRuntimeFactory {
         int maxRadius,
         int maxTargets,
         ConcurrentLinkedQueue<ChainTarget> currentFrontier,
-        club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot modeExtension) {
+        club.heiqi.qz_miner.objectrule.TargetPolicySnapshot targetPolicy) {
         ConcurrentLinkedQueue<ChainTarget> nextFrontier = new ConcurrentLinkedQueue<ChainTarget>();
         Set<ChainTarget> visited = ConcurrentHashMap.newKeySet();
         // 普通 same-block 规划仅传播纯值 token，GT 线缆保留 profile/preview 使用的专用引用。
@@ -334,7 +302,7 @@ public final class ChainPlanningRuntimeFactory {
             maxTargets,
             currentFrontier,
             nextFrontier,
-            visited, modeExtension);
+            visited, targetPolicy);
     }
 
     private static ChainCandidateFilter createCandidateFilter(final ChainSearchContext context,
@@ -383,8 +351,8 @@ public final class ChainPlanningRuntimeFactory {
             return true;
         };
         final ChainCandidateFilter base = ChainSubModeRegistry.createCandidateFilter(context, fallback);
-        final ChainCandidateFilter decorated = ModeExtensionMatcherDecorator.decorateCandidateFilterRead(
-            context.getSubMode(), base, context.getFrozenModePredicate(), context.getRuleReads());
+        final ChainCandidateFilter decorated = TargetPolicyMatcherDecorator.decorateCandidateFilter(
+            context.getSubMode(), base, context.getTargetPredicate(), context.getRuleReads());
         return decorated;
     }
 

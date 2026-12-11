@@ -21,7 +21,7 @@ public class ProjectionContractTest {
     private static final long LIFECYCLE = 3L;
     private static final long ROUND = 11L;
     private static final long CONFIG_REV = 5L;
-    private static final long OBJECT_GROUP_REV = 2L;
+    private static final long TARGET_RULES_REV = 2L;
 
     @Test
     public void headerMapsStateFieldsIncludingTruncation() {
@@ -37,7 +37,7 @@ public class ProjectionContractTest {
 
         ChainPreviewPresentationProjection projection = new ChainPreviewPresentationProjection();
         ChainPreviewPresentationHeader header = projection.sampleAndPublish(
-            state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true);
+            state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
 
         Assert.assertNotNull(header);
         Assert.assertEquals(ChainPhase.IDLE, header.getPhase());
@@ -58,7 +58,7 @@ public class ProjectionContractTest {
         Assert.assertEquals(LIFECYCLE, header.getLifecycleEpoch());
         Assert.assertEquals(ROUND, header.getServerRoundId());
         Assert.assertEquals(CONFIG_REV, header.getConfigRevision());
-        Assert.assertEquals(OBJECT_GROUP_REV, header.getObjectGroupRevision());
+        Assert.assertEquals(TARGET_RULES_REV, header.getTargetRulesRevision());
         Assert.assertTrue(header.isTruncationSignalEnabled());
         Assert.assertTrue("首次发布 revision 必须为 1", header.getRevision() >= 1L);
         Assert.assertSame(header, projection.currentHeader());
@@ -72,7 +72,7 @@ public class ProjectionContractTest {
             generation, ChainPreviewState.CancelReason.REMOTE_TIMEOUT));
         ChainPreviewPresentationProjection projection = new ChainPreviewPresentationProjection();
         ChainPreviewPresentationHeader header = projection.sampleAndPublish(
-            state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, false);
+            state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, false);
         Assert.assertEquals(
             ChainPreviewState.CancelReason.REMOTE_TIMEOUT, header.getCancelReason());
         Assert.assertFalse("取消后必须投影为非活动", header.isPreviewActive());
@@ -92,7 +92,7 @@ public class ProjectionContractTest {
             }
         });
 
-        long[] dims = {WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV};
+        long[] dims = {WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV};
         ChainPreviewPresentationHeader baseline = projection.sampleAndPublish(
             state, null, null, dims[0], dims[1], dims[2], dims[3], dims[4], false);
         Assert.assertEquals(1, notifications.get());
@@ -101,7 +101,7 @@ public class ProjectionContractTest {
         Assert.assertSame("内容全同必须返回原实例且零通知", baseline, identical);
         Assert.assertEquals("内容全同不得重复通知", 1, notifications.get());
 
-        String[] labels = {"worldIdentity", "lifecycleEpoch", "serverRoundId", "configRevision", "objectGroupRevision"};
+        String[] labels = {"worldIdentity", "lifecycleEpoch", "serverRoundId", "configRevision", "targetRulesRevision"};
         for (int dimension = 0; dimension < dims.length; dimension++) {
             long[] changed = dims.clone();
             changed[dimension] = dims[dimension] + 1L;
@@ -142,25 +142,25 @@ public class ProjectionContractTest {
         Assert.assertEquals("重复订阅同一 listener 必须去重", 1, projection.getListenerCount());
         projection.subscribe(listener);
         Assert.assertEquals(1, projection.getListenerCount());
-        projection.sampleAndPublish(state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, false);
+        projection.sampleAndPublish(state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, false);
         Assert.assertEquals(1, notifications.get());
 
         first.unsubscribe();
         first.unsubscribe();
         Assert.assertEquals("退订必须幂等且摘除", 0, projection.getListenerCount());
-        projection.sampleAndPublish(state, null, null, WORLD + 1, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, false);
+        projection.sampleAndPublish(state, null, null, WORLD + 1, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, false);
         Assert.assertEquals("退订后不得再收通知", 1, notifications.get());
 
         ChainPreviewPresentationProjection.Subscription second = projection.subscribe(listener);
         Assert.assertEquals(1, projection.getListenerCount());
         projection.clear();
         Assert.assertNull("clear 必须丢弃当前 header", projection.currentHeader());
-        projection.sampleAndPublish(state, null, null, WORLD + 2, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, false);
+        projection.sampleAndPublish(state, null, null, WORLD + 2, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, false);
         Assert.assertEquals("clear 后重新发布必须从 revision 1 起算", 1L, projection.currentHeader().getRevision());
         Assert.assertEquals(2, notifications.get());
         projection.clearSubscriptions();
         Assert.assertEquals(0, projection.getListenerCount());
-        projection.sampleAndPublish(state, null, null, WORLD + 3, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, false);
+        projection.sampleAndPublish(state, null, null, WORLD + 3, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, false);
         Assert.assertEquals("clearSubscriptions 后不得再通知", 2, notifications.get());
         second.unsubscribe();
     }
@@ -183,7 +183,7 @@ public class ProjectionContractTest {
                 healthyCalls.incrementAndGet();
             }
         });
-        projection.sampleAndPublish(state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, false);
+        projection.sampleAndPublish(state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, false);
         Assert.assertEquals("异常订阅者不得阻断其他订阅者", 1, healthyCalls.get());
         Assert.assertEquals("异常订阅者不得被静默摘除", 2, projection.getListenerCount());
     }

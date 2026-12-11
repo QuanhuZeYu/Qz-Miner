@@ -12,12 +12,19 @@ import club.heiqi.qz_miner.chain.client.PreviewInputSnapshot;
 import club.heiqi.qz_miner.chain.mode.ChainMode;
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
+import club.heiqi.qz_miner.objectrule.ObjectRuleSet;
+import club.heiqi.qz_miner.objectrule.TargetPolicy;
 
 /**
  * 扰动输入快照的语义维度，验证换代判定、同值比较与连续稳定窗口。
  * 包私有去抖组件通过反射实际调用。
  */
 public class InputSnapshotContractTest {
+
+    private static final TargetPolicy POLICY = TargetPolicy.of(
+            0L, 1L, ObjectRuleSet.EMPTY, ObjectRuleSet.EMPTY);
+    private static final TargetPolicy OTHER_POLICY = TargetPolicy.of(
+            0L, 2L, ObjectRuleSet.EMPTY, ObjectRuleSet.EMPTY);
 
     private static final ChainMode MODE_A = ChainMode.values()[0];
     private static final ChainMode MODE_B = ChainMode.values()[1];
@@ -57,10 +64,10 @@ public class InputSnapshotContractTest {
     private static PreviewInputSnapshot snapshot(
             Object world, ChainTarget target, int face,
             ChainMode mode, ChainSubMode subMode, int radius, int maxTargets,
-            ChainPreviewVisualSettings settings, long configRevision, long objectGroupRevision) {
+            ChainPreviewVisualSettings settings, long configRevision, TargetPolicy targetPolicy) {
         return new PreviewInputSnapshot(
             world, target, face, mode, subMode, radius, maxTargets,
-            settings, configRevision, objectGroupRevision);
+            settings, configRevision, targetPolicy);
     }
 
     @Test
@@ -69,13 +76,13 @@ public class InputSnapshotContractTest {
         ChainTarget target = new ChainTarget(1, 2, 3);
         ChainPreviewVisualSettings settings = settings(0.0F);
         PreviewInputSnapshot baseline = snapshot(
-            world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L);
+            world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY);
 
         // 参照：同值不同实例必须判为「无变化」。
         ChainPreviewVisualSettings sameContent = settings(0.0F);
         Assert.assertNotSame(settings, sameContent);
         PreviewInputSnapshot identical = snapshot(
-            world, new ChainTarget(1, 2, 3), 2, MODE_A, SUB_A, 8, 1024, sameContent, 11L, 5L);
+            world, new ChainTarget(1, 2, 3), 2, MODE_A, SUB_A, 8, 1024, sameContent, 11L, POLICY);
         Assert.assertFalse("同值即无变化", baseline.differsInSemanticIdentity(identical));
         Assert.assertTrue(baseline.hasSameTarget(identical));
         Assert.assertEquals(baseline, identical);
@@ -83,18 +90,18 @@ public class InputSnapshotContractTest {
 
         String[] labels = {
             "world", "face", "mode", "subMode", "radius", "maxTargets",
-            "visualSettings", "configRevision", "objectGroupRevision"
+            "visualSettings", "configRevision", "targetPolicy"
         };
         PreviewInputSnapshot[] changed = {
-            snapshot(new Object(), target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L),
-            snapshot(world, target, 3, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L),
-            snapshot(world, target, 2, MODE_B, SUB_A, 8, 1024, settings, 11L, 5L),
-            snapshot(world, target, 2, MODE_A, SUB_B, 8, 1024, settings, 11L, 5L),
-            snapshot(world, target, 2, MODE_A, SUB_A, 9, 1024, settings, 11L, 5L),
-            snapshot(world, target, 2, MODE_A, SUB_A, 8, 1025, settings, 11L, 5L),
-            snapshot(world, target, 2, MODE_A, SUB_A, 8, 1024, settings(1.0F), 11L, 5L),
-            snapshot(world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 12L, 5L),
-            snapshot(world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 6L)
+            snapshot(new Object(), target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY),
+            snapshot(world, target, 3, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY),
+            snapshot(world, target, 2, MODE_B, SUB_A, 8, 1024, settings, 11L, POLICY),
+            snapshot(world, target, 2, MODE_A, SUB_B, 8, 1024, settings, 11L, POLICY),
+            snapshot(world, target, 2, MODE_A, SUB_A, 9, 1024, settings, 11L, POLICY),
+            snapshot(world, target, 2, MODE_A, SUB_A, 8, 1025, settings, 11L, POLICY),
+            snapshot(world, target, 2, MODE_A, SUB_A, 8, 1024, settings(1.0F), 11L, POLICY),
+            snapshot(world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 12L, POLICY),
+            snapshot(world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, OTHER_POLICY)
         };
         Assert.assertEquals(labels.length, changed.length);
         for (int index = 0; index < changed.length; index++) {
@@ -112,9 +119,9 @@ public class InputSnapshotContractTest {
         Object world = new Object();
         ChainPreviewVisualSettings settings = settings(0.0F);
         PreviewInputSnapshot first = snapshot(
-            world, new ChainTarget(0, 64, 0), 1, MODE_A, SUB_A, 6, 512, settings, 3L, 4L);
+            world, new ChainTarget(0, 64, 0), 1, MODE_A, SUB_A, 6, 512, settings, 3L, POLICY);
         PreviewInputSnapshot moved = snapshot(
-            world, new ChainTarget(0, 65, 0), 1, MODE_A, SUB_A, 6, 512, settings, 3L, 4L);
+            world, new ChainTarget(0, 65, 0), 1, MODE_A, SUB_A, 6, 512, settings, 3L, POLICY);
         Assert.assertFalse("target 抖动不得走语义失效（应走去抖窗口）", first.differsInSemanticIdentity(moved));
         Assert.assertFalse(first.hasSameTarget(moved));
         Assert.assertFalse(first.equals(moved));
@@ -124,9 +131,9 @@ public class InputSnapshotContractTest {
     public void nullInputsAreSafeAndWorldUsesReferenceIdentity() {
         ChainPreviewVisualSettings settings = settings(0.0F);
         PreviewInputSnapshot first = snapshot(
-            new Object(), null, 0, MODE_A, SUB_A, 1, 1, settings, 0L, 0L);
+            new Object(), null, 0, MODE_A, SUB_A, 1, 1, settings, 0L, POLICY);
         PreviewInputSnapshot second = snapshot(
-            new Object(), null, 0, MODE_A, SUB_A, 1, 1, settings, 0L, 0L);
+            new Object(), null, 0, MODE_A, SUB_A, 1, 1, settings, 0L, POLICY);
         Assert.assertTrue("两侧 target 均为 null 时必须视为相同目标", first.hasSameTarget(second));
         Assert.assertTrue("不同 world 实例必须判为语义变化", first.differsInSemanticIdentity(second));
         Assert.assertFalse(first.equals(second));
@@ -134,9 +141,9 @@ public class InputSnapshotContractTest {
         Assert.assertFalse("null 候选不得视为同目标", first.hasSameTarget(null));
 
         PreviewInputSnapshot nullSettings = snapshot(
-            new Object(), null, 0, MODE_A, SUB_A, 1, 1, null, 0L, 0L);
+            new Object(), null, 0, MODE_A, SUB_A, 1, 1, null, 0L, POLICY);
         PreviewInputSnapshot nullSettings2 = snapshot(
-            nullSettings.getWorld(), null, 0, MODE_A, SUB_A, 1, 1, null, 0L, 0L);
+            nullSettings.getWorld(), null, 0, MODE_A, SUB_A, 1, 1, null, 0L, POLICY);
         Assert.assertFalse(nullSettings2.differsInSemanticIdentity(nullSettings));
         Assert.assertTrue(nullSettings2.equals(nullSettings));
     }
@@ -189,8 +196,9 @@ public class InputSnapshotContractTest {
         } catch (IllegalStateException failFastBeforeBootstrap) {
             Assert.assertNotNull(failFastBeforeBootstrap.getMessage());
         }
-        long objectGroupRevision = PreviewInputSnapshot.currentObjectGroupRevision();
-        Assert.assertTrue("objectGroup revision 不得为负: " + objectGroupRevision, objectGroupRevision >= 0L);
+        TargetPolicy targetPolicy = PreviewInputSnapshot.currentTargetPolicy();
+        Assert.assertTrue("已确认规则版本必须非负", targetPolicy == null
+                || targetPolicy.serverRevision() >= 0L && targetPolicy.playerRevision() >= 0L);
     }
 
     @Test
@@ -199,23 +207,23 @@ public class InputSnapshotContractTest {
         ChainPreviewVisualSettings settings = settings(0.0F);
         ChainTarget target = new ChainTarget(1, 2, 3);
         PreviewInputSnapshot current = snapshot(
-            world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L);
+            world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY);
 
         Assert.assertFalse("同值必须判无变化", PreviewInputSnapshot.semanticIdentityDiffers(
-            current, world, 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, 5L));
+            current, world, 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, POLICY));
         Assert.assertTrue("current 为 null 必须判为需要换代", PreviewInputSnapshot.semanticIdentityDiffers(
-            null, world, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L));
+            null, world, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY));
 
         java.util.List<Object[]> cases = new java.util.ArrayList<Object[]>();
-        cases.add(new Object[] {new Object(), 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, 5L});
-        cases.add(new Object[] {world, 3, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, 5L});
-        cases.add(new Object[] {world, 2, MODE_B, SUB_A, 8, 1024, settings(0.0F), 11L, 5L});
-        cases.add(new Object[] {world, 2, MODE_A, SUB_B, 8, 1024, settings(0.0F), 11L, 5L});
-        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 9, 1024, settings(0.0F), 11L, 5L});
-        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 8, 1025, settings(0.0F), 11L, 5L});
-        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 8, 1024, settings(1.0F), 11L, 5L});
-        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 12L, 5L});
-        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, 6L});
+        cases.add(new Object[] {new Object(), 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, POLICY});
+        cases.add(new Object[] {world, 3, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, POLICY});
+        cases.add(new Object[] {world, 2, MODE_B, SUB_A, 8, 1024, settings(0.0F), 11L, POLICY});
+        cases.add(new Object[] {world, 2, MODE_A, SUB_B, 8, 1024, settings(0.0F), 11L, POLICY});
+        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 9, 1024, settings(0.0F), 11L, POLICY});
+        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 8, 1025, settings(0.0F), 11L, POLICY});
+        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 8, 1024, settings(1.0F), 11L, POLICY});
+        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 12L, POLICY});
+        cases.add(new Object[] {world, 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, OTHER_POLICY});
         for (int index = 0; index < cases.size(); index++) {
             Object[] row = cases.get(index);
             Object rowWorld = row[0];
@@ -226,13 +234,13 @@ public class InputSnapshotContractTest {
             int maxTargets = ((Integer) row[5]).intValue();
             ChainPreviewVisualSettings rowSettings = (ChainPreviewVisualSettings) row[6];
             long configRevision = ((Long) row[7]).longValue();
-            long objectGroupRevision = ((Long) row[8]).longValue();
+            TargetPolicy targetPolicy = (TargetPolicy) row[8];
             boolean fastPath = PreviewInputSnapshot.semanticIdentityDiffers(
                 current, rowWorld, face, mode, subMode, radius, maxTargets, rowSettings,
-                configRevision, objectGroupRevision);
+                configRevision, targetPolicy);
             boolean valueObject = current.differsInSemanticIdentity(snapshot(
                 rowWorld, target, face, mode, subMode, radius, maxTargets, rowSettings,
-                configRevision, objectGroupRevision));
+                configRevision, targetPolicy));
             Assert.assertTrue("零分配快路径与值对象必须在维度 " + index + " 上一致", fastPath);
             Assert.assertTrue("值对象必须在维度 " + index + " 上判定变化", valueObject);
         }
@@ -258,51 +266,51 @@ public class InputSnapshotContractTest {
         ChainTarget target = new ChainTarget(5, 6, 7);
         ChainPreviewVisualSettings settings = settings(0.0F);
         PreviewInputSnapshot baseline = snapshot(
-            world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L);
+            world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY);
 
         Assert.assertTrue("无当前代必须换 generation",
             ((Boolean) decision.invoke(null, null, baseline)).booleanValue());
         Assert.assertFalse("内容全同不得换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, new ChainTarget(5, 6, 7), 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, 5L)))
+                world, new ChainTarget(5, 6, 7), 2, MODE_A, SUB_A, 8, 1024, settings(0.0F), 11L, POLICY)))
                 .booleanValue());
         // 契约入口 = 快照相等判定：target 变化即视为需要换代；2 tick 去抖由接线点
         // （updatePreview 先判 semanticIdentityDiffers，再走 PreviewTargetDebounce）保证，
         // 由本类 shouldAcceptFollowsStableWindowBoundary 独立覆盖。
         Assert.assertTrue("target 变化在契约入口必须判为换代",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, new ChainTarget(5, 6, 8), 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L)))
+                world, new ChainTarget(5, 6, 8), 2, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY)))
                 .booleanValue());
         Assert.assertTrue("next 为 null 必须保守换代",
             ((Boolean) decision.invoke(null, baseline, null)).booleanValue());
         // 跨世界 / 跨模式：即使目标不变也必须立即换代（不得进入去抖）。
         Assert.assertTrue("跨世界必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                new Object(), target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L))).booleanValue());
+                new Object(), target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY))).booleanValue());
         Assert.assertTrue("跨模式必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, target, 2, MODE_B, SUB_A, 8, 1024, settings, 11L, 5L))).booleanValue());
+                world, target, 2, MODE_B, SUB_A, 8, 1024, settings, 11L, POLICY))).booleanValue());
         Assert.assertTrue("跨子模式必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, target, 2, MODE_A, SUB_B, 8, 1024, settings, 11L, 5L))).booleanValue());
+                world, target, 2, MODE_A, SUB_B, 8, 1024, settings, 11L, POLICY))).booleanValue());
         Assert.assertTrue("配置 revision 变化必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 12L, 5L))).booleanValue());
-        Assert.assertTrue("对象组 revision 变化必须立即换 generation",
+                world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 12L, POLICY))).booleanValue());
+        Assert.assertTrue("目标规则身份 变化必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, 6L))).booleanValue());
+                world, target, 2, MODE_A, SUB_A, 8, 1024, settings, 11L, OTHER_POLICY))).booleanValue());
         Assert.assertTrue("视觉设置内容变化必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, target, 2, MODE_A, SUB_A, 8, 1024, settings(1.0F), 11L, 5L))).booleanValue());
+                world, target, 2, MODE_A, SUB_A, 8, 1024, settings(1.0F), 11L, POLICY))).booleanValue());
         Assert.assertTrue("半径变化必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, target, 2, MODE_A, SUB_A, 9, 1024, settings, 11L, 5L))).booleanValue());
+                world, target, 2, MODE_A, SUB_A, 9, 1024, settings, 11L, POLICY))).booleanValue());
         Assert.assertTrue("上限变化必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, target, 2, MODE_A, SUB_A, 8, 1025, settings, 11L, 5L))).booleanValue());
+                world, target, 2, MODE_A, SUB_A, 8, 1025, settings, 11L, POLICY))).booleanValue());
         Assert.assertTrue("命中面变化必须立即换 generation",
             ((Boolean) decision.invoke(null, baseline, snapshot(
-                world, target, 3, MODE_A, SUB_A, 8, 1024, settings, 11L, 5L))).booleanValue());
+                world, target, 3, MODE_A, SUB_A, 8, 1024, settings, 11L, POLICY))).booleanValue());
     }
 
     private static Object newDebounce() throws Exception {

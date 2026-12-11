@@ -12,6 +12,7 @@ public final class LiquidSourceBlockMatcher implements ChainBlockMatcher {
 
     private final String seedFluidIdentity;
     private final boolean seedSource;
+    private final RuleReadContext reads;
 
     /**
      * 从冻结 seed 创建匹配器。
@@ -20,30 +21,45 @@ public final class LiquidSourceBlockMatcher implements ChainBlockMatcher {
      * @param seedMetadata 冻结完整 metadata
      */
     public LiquidSourceBlockMatcher(Block seedBlock, int seedMetadata) {
-        this.seedFluidIdentity = ChainLiquidRules.fluidIdentity(seedBlock);
-        this.seedSource = ChainLiquidRules.isSeedSource(seedBlock, seedMetadata, seedFluidIdentity);
+        this(ChainLiquidRules.fluidIdentity(seedBlock), ChainLiquidRules.isSeedSource(seedBlock, seedMetadata), null);
+    }
+
+    private LiquidSourceBlockMatcher(String seedFluidIdentity, boolean seedSource, RuleReadContext reads) {
+        this.seedFluidIdentity = seedFluidIdentity;
+        this.seedSource = seedSource;
+        this.reads = reads;
     }
 
     @Override
     public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
-        return (player, target) -> matches(player, target, reads);
+        return new LiquidSourceBlockMatcher(seedFluidIdentity, seedSource, reads);
     }
 
     @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
-        return matches(player, target, RuleReadContext.live(player == null ? null : player.worldObj));
+        return matchesDomain(player, target) && matchesSimilarity(player, target);
     }
 
-    private boolean matches(EntityPlayer player, ChainTarget target, RuleReadContext reads) {
+    @Override
+    public boolean matchesDomain(EntityPlayer player, ChainTarget target) {
         if (!seedSource || player == null || target == null || player.worldObj == null) {
             return false;
         }
 
         try {
-            RuleReadContext.BlockRead read = reads.read(target);
-            return read.matchesLiquidSource(seedFluidIdentity);
+            return source(player).read(target).isLiquidSource();
         } catch (RuntimeException | LinkageError failure) {
             return false;
         }
+    }
+
+    @Override
+    public boolean matchesSimilarity(EntityPlayer player, ChainTarget target) {
+        return player != null && target != null
+                && source(player).read(target).matchesLiquidSource(seedFluidIdentity);
+    }
+
+    private RuleReadContext source(EntityPlayer player) {
+        return reads == null ? RuleReadContext.live(player.worldObj) : reads;
     }
 }

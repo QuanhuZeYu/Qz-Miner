@@ -3,6 +3,7 @@ package club.heiqi.qz_miner.chain.executor;
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.mode.ChainMode;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
+import club.heiqi.qz_miner.chain.planner.TargetPolicyBlockPredicate;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
@@ -29,7 +30,7 @@ public class BlockInteractActionExecutor implements ChainActionExecutor {
         int z = target.getZ();
         int face = session.getRequest().getInteractFace();
         try {
-            if (!player.worldObj.blockExists(x, y, z)
+            if (!TargetPolicyBlockPredicate.allowsTarget(session.getTargetPolicy(), player.worldObj, target)
                     || !player.worldObj.canMineBlock(player, x, y, z)) {
                 return false;
             }
@@ -50,8 +51,14 @@ public class BlockInteractActionExecutor implements ChainActionExecutor {
         }
         boolean interactionSucceeded = false;
         try {
+            if (!canExecute(player, session, target)) {
+                return false;
+            }
             // 每个目标执行前重新读取当前主手；玩家中途换物或上一目标耗尽时不得复用旧引用。
             ItemStack currentStack = player.getCurrentEquippedItem();
+            if (!TargetPolicyBlockPredicate.allowsTarget(session.getTargetPolicy(), player.worldObj, target)) {
+                return false;
+            }
             interactionSucceeded = player.theItemInWorldManager.activateBlockOrUseItem(
                 player,
                 player.worldObj,

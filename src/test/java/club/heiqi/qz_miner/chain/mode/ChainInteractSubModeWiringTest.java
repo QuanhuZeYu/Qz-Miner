@@ -21,7 +21,7 @@ import club.heiqi.qz_miner.chain.planner.ImmatureCropBlockMatcher;
 import club.heiqi.qz_miner.chain.planner.LiquidSourceBlockMatcher;
 import club.heiqi.qz_miner.chain.planner.SameBlockMatcher;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
-import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 
@@ -124,7 +124,7 @@ public class ChainInteractSubModeWiringTest {
                 new ConcurrentLinkedQueue<ChainTarget>(),
                 new ConcurrentLinkedQueue<ChainTarget>(),
                 new HashSet<ChainTarget>(),
-                ModeExtensionSnapshot.EMPTY);
+                TargetPolicySnapshot.EMPTY);
     }
 
     /** 不触碰 world 的稳定测试 seed 方块。 */

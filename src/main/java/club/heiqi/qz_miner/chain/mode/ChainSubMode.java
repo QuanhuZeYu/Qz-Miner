@@ -1,5 +1,7 @@
 package club.heiqi.qz_miner.chain.mode;
 
+import club.heiqi.qz_miner.objectrule.RuleOperation;
+
 /**
  * 连锁子模式定义。
  */
@@ -88,6 +90,58 @@ public enum ChainSubMode {
      */
     public ChainMode getParentMode() {
         return parentMode;
+    }
+
+    /** 与持久化规则共用的稳定标识，不依赖枚举序号。 */
+    public String getRuleId() {
+        switch (this) {
+            case CHAIN_BASE:
+                return "chain_base";
+            case CHAIN_ORE:
+                return "chain_ore";
+            case CHAIN_LOGGING:
+                return "chain_logging";
+            case AREA_SAME_BLOCK:
+                return "area_same_block";
+            case AREA_HARVESTABLE_ALL:
+                return "area_harvestable_all";
+            case AREA_ORE:
+                return "area_ore";
+            case AREA_TUNNEL:
+                return "area_tunnel";
+            case AREA_SECTION_CLEAR:
+                return "area_section_clear";
+            case AREA_CUBOID_CLEAR:
+                return "area_cuboid_clear";
+            case INTERACT_BASE:
+                return "interact_base";
+            case INTERACT_CROP:
+                return "interact_crop";
+            case INTERACT_LIQUID_SOURCE:
+                return "interact_liquid_source";
+            case INTERACT_FERTILIZE_IMMATURE_CROP:
+                return "interact_fertilize_immature_crop";
+            case SPECIAL_GT_CABLE_REPLACE:
+                return "special_gt_cable_replace";
+            case SPECIAL_LOOTGAMES_MINESWEEPER:
+                return "special_lootgames_minesweeper";
+            default:
+                throw new IllegalStateException("未声明规则模式标识: " + this);
+        }
+    }
+
+    /** 目标规则依据操作语义分类，不维护额外模式白名单。 */
+    public RuleOperation getRuleOperation() {
+        if (parentMode == ChainMode.CHAIN || parentMode == ChainMode.AREA) {
+            return RuleOperation.MINING;
+        }
+        if (parentMode == ChainMode.INTERACT) {
+            return RuleOperation.INTERACTION;
+        }
+        if (this == SPECIAL_GT_CABLE_REPLACE) {
+            return RuleOperation.REPLACEMENT;
+        }
+        return RuleOperation.NONE;
     }
 
     /**

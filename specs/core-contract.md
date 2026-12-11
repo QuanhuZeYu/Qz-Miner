@@ -1,6 +1,6 @@
 # 核心职责与边界
 
-状态：正式规格，适用 `5.6.0`。
+状态：正式规格。统一对象规则使用新的业务协议代际，正式发布须进入新的 minor 区间；开发制品仍只由 Git 派生自身版本。
 
 版本唯一来源为 Git tag：tag 提交使用 tag 名，后续提交由 Git 派生提交距离与哈希。构建、CI、包名和模组内版本统一消费该值，不接受环境变量或硬编码版本覆盖。
 
@@ -16,11 +16,11 @@ Miner 维护 CHAIN / AREA / INTERACT / SPECIAL 的业务、服务端执行权威
 
 - 构建从制品的 major.minor 派生 `[X.Y.0-alpha,X.(Y+1).0-alpha)`，写入 `@Mod.acceptableRemoteVersions`，采用 FML 原生 Maven 版本序；不得声明抢占区间的 `@NetworkCheckHandler`。
 - 按区间比较 patch、prerelease 与 qualifier，不附加严格 SemVer 字符串 checker；例如 `X.Y` 按 Maven 语义等价于 `X.Y.0`。相邻区间不互通，5.5 与 5.4 拒绝互通。
-- 远端表缺少精确 `qz_miner` key 时 FML 双向放行；这只表示模组表检查放行，不保证无 Mod 对端的 channel 或业务发送安全。
-- 同一区间保持 packet discriminator/Side、wire framing、ordinal/code/mask 与已发布 schema 的兼容；不兼容变更必须换 minor 或 major 区间。新增配置键或放宽合法域不视为破坏。
+- 缺少远端 Mod 时保留 FML 原生模组表处理，不以自定义 checker 改写。模组表放行不代表业务能力；当前唯一业务通道为 `qz_miner_v2`，实际连接的远端注册确认前不发送业务消息，不向旧通道降级。
+- 正式发布的同一区间保持 packet discriminator/Side、wire framing、ordinal/code/mask 与 schema 兼容；不兼容变更须换 minor 或 major。对象规则改造以新通道明确隔离旧协议，开发期不能依赖尚未创建的发布 tag 来阻止向旧对端发包。未知协议或远端未注册时明确不可用，不猜测旧格式。
 
 ## 验收
 
-- 实际制品声明接受自身、接受区间内版本并拒绝边界及旧 major；missing key 与 Maven 等价写法遵循 FML，不能用自造 checker 替代。
+- 实际制品声明接受自身、接受区间内版本并拒绝边界及旧 major；missing key 与 Maven 等价写法遵循 FML，不能用自造 checker 替代。旧代或缺 Mod 对端不收业务包，当前通道注册、初始规则确认与连接接管均有真实运行证据。
 - 完整 build 使用真实 UILib 5.0 制品；dedicated server 的公共类加载不依赖客户端专属类型，可选 Mod 缺失可启动。
 - 自动化、静态核验与游戏实机分别报告。mixed-patch、missing client、dedicated server 和真实第三方 Mod 组合须有对应运行证据，build 不代表实机通过。

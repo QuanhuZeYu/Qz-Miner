@@ -9,7 +9,7 @@ import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.chain.planner.MiningToolSnapshot;
 import club.heiqi.qz_miner.chain.selection.CuboidBounds;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
-import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import net.minecraft.block.Block;
 
 /**
@@ -27,7 +27,7 @@ public final class ChainRequest {
     private final float interactHitZ;
     private final int requestedChainRadius;
     private final int requestedChainMaxBlocks;
-    private final ModeExtensionSnapshot modeExtension;
+    private final TargetPolicySnapshot targetPolicy;
     private final Block seedBlock;
     private final int seedMeta;
     private final TileIdentityToken seedTileIdentity;
@@ -51,12 +51,12 @@ public final class ChainRequest {
                 requestedChainRadius, requestedChainMaxBlocks, null);
     }
 
-    /** 创建带已选对象组快照的单次请求。 */
+    /** 创建带冻结目标策略快照的单次请求。 */
     public ChainRequest(UUID playerUUID, ChainMode mode, ChainSubMode subMode, ChainTarget origin,
             int interactFace, float interactHitX, float interactHitY, float interactHitZ,
-            int requestedChainRadius, int requestedChainMaxBlocks, ModeExtensionSnapshot modeExtension) {
+            int requestedChainRadius, int requestedChainMaxBlocks, TargetPolicySnapshot targetPolicy) {
         this(playerUUID, mode, subMode, origin, interactFace, interactHitX, interactHitY, interactHitZ,
-                requestedChainRadius, requestedChainMaxBlocks, modeExtension,
+                requestedChainRadius, requestedChainMaxBlocks, targetPolicy,
                 null, 0, TileIdentityToken.unresolved());
     }
 
@@ -69,27 +69,27 @@ public final class ChainRequest {
      */
     public ChainRequest(UUID playerUUID, ChainMode mode, ChainSubMode subMode, ChainTarget origin,
             int interactFace, float interactHitX, float interactHitY, float interactHitZ,
-            int requestedChainRadius, int requestedChainMaxBlocks, ModeExtensionSnapshot modeExtension,
+            int requestedChainRadius, int requestedChainMaxBlocks, TargetPolicySnapshot targetPolicy,
             Block seedBlock, int seedMeta, TileIdentityToken seedTileIdentity) {
         this(playerUUID, mode, subMode, origin, interactFace, interactHitX, interactHitY, interactHitZ,
-                requestedChainRadius, requestedChainMaxBlocks, modeExtension,
+                requestedChainRadius, requestedChainMaxBlocks, targetPolicy,
                 seedBlock, seedMeta, seedTileIdentity, null);
     }
 
     /** 创建可选携带冻结立方体边界的单次请求。 */
     public ChainRequest(UUID playerUUID, ChainMode mode, ChainSubMode subMode, ChainTarget origin,
             int interactFace, float interactHitX, float interactHitY, float interactHitZ,
-            int requestedChainRadius, int requestedChainMaxBlocks, ModeExtensionSnapshot modeExtension,
+            int requestedChainRadius, int requestedChainMaxBlocks, TargetPolicySnapshot targetPolicy,
             Block seedBlock, int seedMeta, TileIdentityToken seedTileIdentity, CuboidBounds cuboidBounds) {
         this(playerUUID, mode, subMode, origin, interactFace, interactHitX, interactHitY, interactHitZ,
-                requestedChainRadius, requestedChainMaxBlocks, modeExtension,
+                requestedChainRadius, requestedChainMaxBlocks, targetPolicy,
                 seedBlock, seedMeta, seedTileIdentity, cuboidBounds, null);
     }
 
     /** 创建同时冻结工具授权、种子与空间边界的单次请求。 */
     public ChainRequest(UUID playerUUID, ChainMode mode, ChainSubMode subMode, ChainTarget origin,
             int interactFace, float interactHitX, float interactHitY, float interactHitZ,
-            int requestedChainRadius, int requestedChainMaxBlocks, ModeExtensionSnapshot modeExtension,
+            int requestedChainRadius, int requestedChainMaxBlocks, TargetPolicySnapshot targetPolicy,
             Block seedBlock, int seedMeta, TileIdentityToken seedTileIdentity, CuboidBounds cuboidBounds,
             MiningToolSnapshot miningTools) {
         if (seedMeta < 0) {
@@ -105,7 +105,7 @@ public final class ChainRequest {
         this.interactHitZ = interactHitZ;
         this.requestedChainRadius = requestedChainRadius;
         this.requestedChainMaxBlocks = requestedChainMaxBlocks;
-        this.modeExtension = modeExtension == null ? ModeExtensionSnapshot.EMPTY : modeExtension;
+        this.targetPolicy = targetPolicy == null ? TargetPolicySnapshot.EMPTY : targetPolicy;
         this.seedBlock = seedBlock;
         this.seedMeta = seedMeta;
         this.seedTileIdentity = seedTileIdentity == null
@@ -159,9 +159,9 @@ public final class ChainRequest {
         return requestedChainMaxBlocks;
     }
 
-    /** @return 本次任务冻结的模式筛选扩展。 */
-    public ModeExtensionSnapshot getModeExtension() {
-        return modeExtension;
+    /** @return 本次任务冻结的目标策略。 */
+    public TargetPolicySnapshot getTargetPolicy() {
+        return targetPolicy;
     }
 
     /** @return 触发窗口冻结的 seed 方块，可为 null */

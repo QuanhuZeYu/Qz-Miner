@@ -16,17 +16,25 @@ public class ClientPhaseProjection {
     private volatile ChainPhase currentPhase = ChainPhase.IDLE;
     /** 当前投影代际，初值 0。 */
     private volatile int currentGeneration = 0;
+    /** 服务端 round id 允许为零；阶段身份以 generation 为主。 */
+    private volatile long currentServerRoundId;
     /** 最后一次更新的服务端 tick（诊断字段）。 */
     private volatile long lastUpdateServerTick = -1L;
 
     /** 应用相同或较新的代际快照，保留本次快照的诊断 tick。 */
     public void update(ChainPhase phase, int generation, long serverTick) {
+        update(phase, generation, 0L, serverTick);
+    }
+
+    /** 同一次阶段快照携带 round id；零值本身不表示未知或失效。 */
+    public void update(ChainPhase phase, int generation, long serverRoundId, long serverTick) {
         if (generation < currentGeneration) {
             // 陈旧快照迟到，丢弃
             return;
         }
         this.currentPhase = phase;
         this.currentGeneration = generation;
+        this.currentServerRoundId = serverRoundId;
         this.lastUpdateServerTick = serverTick;
     }
 
@@ -36,6 +44,7 @@ public class ClientPhaseProjection {
     public void clear() {
         this.currentPhase = ChainPhase.IDLE;
         this.currentGeneration = 0;
+        this.currentServerRoundId = 0L;
         this.lastUpdateServerTick = -1L;
     }
 
@@ -47,6 +56,11 @@ public class ClientPhaseProjection {
     /** @return 当前投影代际 */
     public int getCurrentGeneration() {
         return currentGeneration;
+    }
+
+    /** @return 当前阶段快照的服务端 round id；零值合法。 */
+    public long getServerRoundId() {
+        return currentServerRoundId;
     }
 
     /** @return 最后一次更新的服务端 tick（诊断字段） */

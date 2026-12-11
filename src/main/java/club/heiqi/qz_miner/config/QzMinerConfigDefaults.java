@@ -1,6 +1,5 @@
 package club.heiqi.qz_miner.config;
 
-import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
 import club.heiqi.qz_miner.toolswap.MiningToolMode;
 
 /** Schema、Config 初值和旧配置导入共用的默认值来源；HUD 默认值直接取类型键声明。 */
@@ -198,7 +197,8 @@ public final class QzMinerConfigDefaults {
         target.put("client.clientPreviewExecutionProgress", Boolean.valueOf(CLIENT_PREVIEW_EXECUTION_PROGRESS));
         target.put("client.clientPreviewBackendDiagnostics", Boolean.valueOf(CLIENT_PREVIEW_BACKEND_DIAGNOSTICS));
         target.put("client.clientPreviewRemoteTimeoutMs", Double.valueOf(CLIENT_PREVIEW_REMOTE_TIMEOUT_MS));
-        target.put("client.objectGroups", objectGroups());
+        target.put("server.objectRules", objectRules());
+        target.put("player.objectRules", objectRules());
         // HUD 默认值直接从 schema 类型键投影。
         for (club.heiqi.uilib.ui.config.ConfigKey<?> key : java.util.Arrays.asList(
                 QzMinerConfigSchema.HUD_ENABLED, QzMinerConfigSchema.HUD_ANCHOR,
@@ -207,56 +207,8 @@ public final class QzMinerConfigDefaults {
         }
     }
 
-    /**
-     * 创建默认红石矿与暮色森林极光方块组，供 schema、文档初始化与恢复默认共用。
-     *
-     * <p>极光方块（issue #249）：上游 1.7.10 BlockTFAuroraBrick 的 onBlockAdded/onBlockPlaced
-     * 以 Math.abs(x + z) % 16 写入位置相位，@* 仅为该 registry 放宽 metadata 匹配。
-     * TFBlocks 通过 setBlockName("TFAuroraBrick") 与 registerBlock(block, itemClass, block.getUnlocalizedName())
-     * 注册，候选名 TwilightForest:tile.TFAuroraBrick 待实机复核。DEBUG 的
-     * stage=PlanStarted read=main-seed seed= 日志输出 registry@meta，入口见
-     * ChainPlanningRuntimeFactory.logPlanStarted，文件位置为 logs/fml-client-latest.log。</p>
-     *
-     * @return 按配置顺序保存的不可变组列表，各组键顺序为 id/modes/members
-     */
-    public static java.util.List<java.util.Map<String, Object>> objectGroups() {
-        java.util.List<java.util.Map<String, Object>> groups =
-                new java.util.ArrayList<java.util.Map<String, Object>>();
-        // 两组共用稳定模式常量集合，group() 为各组复制列表。
-        java.util.List<String> harvestModes = java.util.Arrays.asList(
-                ObjectGroupMode.CHAIN_BASE,
-                ObjectGroupMode.CHAIN_ORE,
-                ObjectGroupMode.AREA_SAME_BLOCK,
-                ObjectGroupMode.AREA_ORE);
-        groups.add(group(
-                "红石矿石",
-                harvestModes,
-                java.util.Arrays.asList(
-                        "minecraft:redstone_ore@*",
-                        "minecraft:lit_redstone_ore@*",
-                        "etfuturum:deepslate_redstone_ore@*",
-                        "etfuturum:deepslate_lit_redstone_ore@*")));
-        groups.add(group(
-                "暮色森林极光方块",
-                harvestModes,
-                java.util.Collections.singletonList("TwilightForest:tile.TFAuroraBrick@*")));
-        return java.util.Collections.unmodifiableList(groups);
-    }
-
-    /**
-     * 构造包含明确适用模式的不可变对象组。
-     *
-     * @param id      组标识（配置数据，不本地化）
-     * @param modes   适用模式稳定标识，取自 {@link ObjectGroupMode} 常量
-     * @param members 成员 selector（{@code registry@meta} 语法）
-     * @return 三键（id/modes/members，保序）不可变组
-     */
-    private static java.util.Map<String, Object> group(String id, java.util.List<String> modes,
-            java.util.List<String> members) {
-        java.util.Map<String, Object> group = new java.util.LinkedHashMap<String, Object>();
-        group.put("id", id);
-        group.put("modes", java.util.Collections.unmodifiableList(new java.util.ArrayList<String>(modes)));
-        group.put("members", java.util.Collections.unmodifiableList(new java.util.ArrayList<String>(members)));
-        return java.util.Collections.unmodifiableMap(group);
+    /** 两个规则来源共用空默认值，不推断或迁移旧对象组。 */
+    public static java.util.List<java.util.Map<String, Object>> objectRules() {
+        return java.util.Collections.emptyList();
     }
 }

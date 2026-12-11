@@ -8,6 +8,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
 import club.heiqi.qz_miner.compat.adapter.CropGrowthState;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
+import club.heiqi.qz_miner.objectrule.RuleOperation;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
@@ -88,6 +89,7 @@ public interface RuleReadContext extends AutoCloseable {
         private boolean immature;
         private boolean liquidSource;
         private boolean cable;
+        private boolean miningBreakable;
         private int cableId = -1;
         private List<ForgeDirection> connectedSides = Collections.emptyList();
         private List<ForgeDirection> reconnectSides = Collections.emptyList();
@@ -112,6 +114,9 @@ public interface RuleReadContext extends AutoCloseable {
                 return frozen;
             }
             frozen.identity = live.tileIdentity();
+            if (mode != null && mode.getRuleOperation() == RuleOperation.MINING) {
+                frozen.miningBreakable = live.isMiningBreakable();
+            }
             if (mode != null && mode.requiresOreMatch()) frozen.ore = live.isOre();
             if (mode == ChainSubMode.INTERACT_CROP || mode == ChainSubMode.INTERACT_FERTILIZE_IMMATURE_CROP) frozen.crop = live.isCrop();
             if (mode != null && mode.requiresLogMatch()) frozen.log = live.isLog();
@@ -132,6 +137,21 @@ public interface RuleReadContext extends AutoCloseable {
         public Block block() { return block; }
         public int metadata() { return metadata; }
         public boolean isOriginalAir() { return isAvailable() && block == Blocks.air; }
+
+        /** World 硬度钩子只由所属主线程调用，worker 读取已准备的纯值事实。 */
+        public boolean isMiningBreakable() {
+            if (world == null) {
+                return miningBreakable;
+            }
+            if (block == null || target == null) {
+                return false;
+            }
+            try {
+                return block.getBlockHardness(world, target.getX(), target.getY(), target.getZ()) >= 0.0F;
+            } catch (RuntimeException | LinkageError failure) {
+                return false;
+            }
+        }
 
         private TileEntity tile() {
             return tileAlreadyRead ? existingTile : world.getTileEntity(target.getX(), target.getY(), target.getZ());

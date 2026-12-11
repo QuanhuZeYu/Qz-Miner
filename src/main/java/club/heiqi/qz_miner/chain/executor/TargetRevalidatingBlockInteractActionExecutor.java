@@ -7,7 +7,7 @@ import club.heiqi.qz_miner.chain.planner.ChainBlockMatcher;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.chain.planner.CropBlockMatcher;
 import club.heiqi.qz_miner.chain.planner.ImmatureCropBlockMatcher;
-import club.heiqi.qz_miner.chain.planner.ModeExtensionMatcherDecorator;
+import club.heiqi.qz_miner.chain.planner.TargetPolicyMatcherDecorator;
 import club.heiqi.qz_miner.chain.planner.SameBlockMatcher;
 import club.heiqi.qz_miner.chain.state.ChainRequest;
 import club.heiqi.qz_miner.chain.state.ChainSession;
@@ -32,7 +32,7 @@ public final class TargetRevalidatingBlockInteractActionExecutor extends BlockIn
     }
 
     /**
-     * 先复用通用权限门，再以当前请求冻结的 seed 与对象组重验 live 目标。
+     * 先复用通用权限门，再以当前请求冻结的 seed 与目标策略重验 live 目标。
      */
     @Override
     public boolean canExecute(EntityPlayerMP player, ChainSession session, ChainTarget target) {
@@ -64,15 +64,16 @@ public final class TargetRevalidatingBlockInteractActionExecutor extends BlockIn
         if (expectedSubMode == ChainSubMode.INTERACT_BASE) {
             ChainBlockMatcher sameBlock = new SameBlockMatcher(
                     request.getSeedBlock(), request.getSeedMeta(), request.getSeedTileIdentity());
-            return ModeExtensionMatcherDecorator.decorateMatcher(
-                    expectedSubMode, sameBlock, request.getModeExtension());
+            return TargetPolicyMatcherDecorator.decorateMatcher(
+                    expectedSubMode, sameBlock, request.getTargetPolicy());
         }
         if (expectedSubMode == ChainSubMode.INTERACT_CROP) {
-            return ModeExtensionMatcherDecorator.decorateMatcher(
-                    expectedSubMode, new CropBlockMatcher(), request.getModeExtension());
+            return TargetPolicyMatcherDecorator.decorateMatcher(
+                    expectedSubMode, new CropBlockMatcher(), request.getTargetPolicy());
         }
         if (expectedSubMode == ChainSubMode.INTERACT_FERTILIZE_IMMATURE_CROP) {
-            return new ImmatureCropBlockMatcher();
+            return TargetPolicyMatcherDecorator.decorateMatcher(
+                    expectedSubMode, new ImmatureCropBlockMatcher(), request.getTargetPolicy());
         }
         return null;
     }

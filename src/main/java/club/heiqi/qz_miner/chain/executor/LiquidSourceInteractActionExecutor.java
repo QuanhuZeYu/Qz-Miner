@@ -3,11 +3,14 @@ package club.heiqi.qz_miner.chain.executor;
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.interaction.InteractionRayTrace;
 import club.heiqi.qz_miner.chain.mode.ChainMode;
-import club.heiqi.qz_miner.chain.planner.ChainLiquidRules;
+import club.heiqi.qz_miner.chain.mode.ChainSubMode;
+import club.heiqi.qz_miner.chain.planner.ChainBlockMatcher;
+import club.heiqi.qz_miner.chain.planner.LiquidSourceBlockMatcher;
+import club.heiqi.qz_miner.chain.planner.TargetPolicyMatcherDecorator;
+import club.heiqi.qz_miner.chain.planner.TargetPolicyBlockPredicate;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import cpw.mods.fml.common.eventhandler.Event;
-import net.minecraft.block.Block;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.MovingObjectPosition;
@@ -36,21 +39,11 @@ public final class LiquidSourceInteractActionExecutor implements ChainActionExec
             return false;
         }
         try {
-            String seedFluidName = resolveSeedFluidName(session);
-            if (seedFluidName == null) {
-                return false;
-            }
-            Block candidateBlock = player.worldObj.getBlock(target.getX(), target.getY(), target.getZ());
-            int candidateMetadata = player.worldObj.getBlockMetadata(
-                    target.getX(), target.getY(), target.getZ());
-            if (!ChainLiquidRules.matchesSource(
-                    seedFluidName,
-                    player.worldObj,
-                    target.getX(),
-                    target.getY(),
-                    target.getZ(),
-                    candidateBlock,
-                    candidateMetadata)) {
+            ChainBlockMatcher matcher = TargetPolicyMatcherDecorator.decorateMatcher(
+                    ChainSubMode.INTERACT_LIQUID_SOURCE,
+                    new LiquidSourceBlockMatcher(session.getSeedBlock(), session.getSeedMeta()),
+                    session.getTargetPolicy());
+            if (!matcher.matches(player, target)) {
                 return false;
             }
             ItemStack currentStack = player.getCurrentEquippedItem();
@@ -108,6 +101,9 @@ public final class LiquidSourceInteractActionExecutor implements ChainActionExec
             if (event.useItem == Event.Result.DENY) {
                 return false;
             }
+            if (!TargetPolicyBlockPredicate.allowsTarget(session.getTargetPolicy(), player.worldObj, target)) {
+                return false;
+            }
             interactionSucceeded = player.theItemInWorldManager.tryUseItem(
                     player, player.worldObj, currentStack);
         } catch (RuntimeException | LinkageError failure) {
@@ -131,15 +127,6 @@ public final class LiquidSourceInteractActionExecutor implements ChainActionExec
             }
         }
         return interactionSucceeded;
-    }
-
-    private static String resolveSeedFluidName(ChainSession session) {
-        Block seedBlock = session.getRequest().getSeedBlock();
-        int seedMetadata = session.getRequest().getSeedMeta();
-        if (!ChainLiquidRules.isSeedSource(seedBlock, seedMetadata)) {
-            return null;
-        }
-        return ChainLiquidRules.fluidIdentity(seedBlock);
     }
 
     private static boolean hasUsableCurrentStack(ItemStack currentStack) {

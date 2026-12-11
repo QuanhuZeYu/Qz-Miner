@@ -31,7 +31,15 @@ import club.heiqi.qz_miner.client.toolswap.ClientAutoToolSwapPacketDispatch;
 import club.heiqi.qz_miner.client.toolswap.QzAutoToolSwapClientTransport;
 import club.heiqi.qz_miner.client.toolswap.ToolSwapMinecraftFacade;
 import club.heiqi.qz_miner.toolswap.protocol.AutoToolSwapAction;
-import club.heiqi.qz_miner.network.ObjectGroupWireConfig;
+import club.heiqi.qz_miner.network.BusinessNetworkGate;
+import club.heiqi.qz_miner.network.TargetRulesNetwork;
+import club.heiqi.qz_miner.network.TargetRulesWireCodec;
+import club.heiqi.qz_miner.network.PacketTargetRulesSync;
+import club.heiqi.qz_miner.network.PacketTargetPolicyRoundBinding;
+import club.heiqi.qz_miner.chain.mode.ChainSubMode;
+import club.heiqi.qz_miner.objectrule.TargetPolicy;
+import net.minecraft.network.NetworkManager;
+import net.minecraft.client.network.NetHandlerPlayClient;
 import club.heiqi.qz_miner.network.PacketChainConfigSync;
 import club.heiqi.qz_miner.network.MiningToolPolicyWireConfig;
 import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
@@ -356,55 +364,148 @@ public class ClientProxy extends CommonProxy {
         });
     }
 
-    /**
-     * 接收服务端对象组确认：Netty 线程只捕获原始值，主线程校验协议并经 connection gate
-     * 更新客户端投影。确认只接受当前本地提交 epoch，结果排序由 ChainClientState 统一收口。
-     */
     @Override
-    public void handleClientObjectGroupConfigSync(
-            int protocolVersion, long requestedRevision, long authoritativeRevision,
-            int acceptedFlag, int groupCount, boolean rawValid, INetHandler netHandler) {
-        final ClientConnectionLifecycle.Token token = ClientConnectionLifecycle.captureForConnection(netHandler);
+    public boolean isBusinessNetworkReady() {
+        Object handler = ClientConnectionLifecycle.capture().connectionIdentity();
+        return handler instanceof NetHandlerPlayClient
+                && BusinessNetworkGate.allows(((NetHandlerPlayClient) handler).getNetworkManager());
+    }
+
+    @Override
+    public void onBusinessChannelChanged(NetworkManager manager, final boolean available) {
+        super.onBusinessChannelChanged(manager, available);
+        final ClientConnectionLifecycle.Token token =
+                ClientConnectionLifecycle.captureForConnection(manager.getNetHandler());
         if (token == null) {
             return;
         }
-        final int receivedProtocol = protocolVersion;
-        final long receivedRequestedRevision = requestedRevision;
-        final long receivedAuthoritativeRevision = authoritativeRevision;
-        final int receivedAcceptedFlag = acceptedFlag;
-        final int receivedGroupCount = groupCount;
-        final boolean receivedRawValid = rawValid;
-        boolean scheduled = ClientMainThreadDispatcher.tryRun(new Runnable() {
+        ClientMainThreadDispatcher.tryRun(new Runnable() {
             @Override
             public void run() {
-                if (!receivedRawValid
-                        || receivedProtocol != ObjectGroupWireConfig.PROTOCOL_VERSION
-                        || receivedRequestedRevision < 0L
-                        || receivedAuthoritativeRevision < 0L
-                        || (receivedAcceptedFlag != 0 && receivedAcceptedFlag != 1)
-                        || (receivedAcceptedFlag == 1
-                                && receivedRequestedRevision != receivedAuthoritativeRevision)
-                        || receivedGroupCount < 0
-                        || receivedGroupCount > ObjectGroupWireConfig.MAX_GROUPS) {
-                    return;
-                }
                 ClientConnectionLifecycle.runIfConnectionCurrentAndActive(token, new Runnable() {
                     @Override
                     public void run() {
-                        if (MyMod.chainStateService == null) {
-                            return;
+                        if (available && connectionListener != null) {
+                            if (MyMod.chainStateService != null
+                                    && MyMod.chainStateService.getClientState().getTargetRulesStatus()
+                                        == club.heiqi.qz_miner.chain.state.TargetRulesStatus.UNAVAILABLE) {
+                                MyMod.chainStateService.getClientState().beginTargetRulesSync(
+                                        token.connectionGeneration());
+                            }
+                            connectionListener.handleBusinessChannelAvailable(token);
+                        } else if (!available && MyMod.chainStateService != null) {
+                            ClientConnectionLifecycle.invalidateReadyReplay(token);
+                            MyMod.chainStateService.getClientState().clearTargetRulesSync();
                         }
-                        MyMod.chainStateService.getClientState().applyObjectGroupSyncResult(
-                                token.connectionGeneration(), receivedRequestedRevision,
-                                receivedAuthoritativeRevision, receivedAcceptedFlag == 1,
-                                receivedGroupCount);
                     }
                 });
             }
         });
-        if (!scheduled) {
-            MyMod.LOG.debug("[ObjectGroupSync] Client dispatcher rejected confirmation");
+    }
+
+    @Override
+    public void handleClientTargetRulesSync(final PacketTargetRulesSync message, INetHandler handler) {
+        final ClientConnectionLifecycle.Token token = ClientConnectionLifecycle.captureForConnection(handler);
+        if (token == null || message == null || !message.valid) {
+            return;
         }
+        ClientMainThreadDispatcher.tryRun(new Runnable() {
+            @Override
+            public void run() {
+                ClientConnectionLifecycle.runIfConnectionCurrentAndActive(token, new Runnable() {
+                    @Override
+                    public void run() {
+                        if (MyMod.chainStateService == null || !isBusinessNetworkReady()) {
+                            return;
+                        }
+                        try {
+                            TargetPolicy policy = TargetPolicy.of(message.serverRevision, message.playerRevision,
+                                    TargetRulesWireCodec.decodeRuleSection(message.serverRules, true),
+                                    TargetRulesWireCodec.decodeRuleSection(message.playerRules, false));
+                            if (message.kind == PacketTargetRulesSync.BOUND) {
+                                if (ClientConnectionLifecycle.isWorldCurrentAndActive(token)) {
+                                    MyMod.chainStateService.getClientState().applyBoundTargetPolicy(
+                                            token.connectionGeneration(), message.generation, policy);
+                                }
+                            } else {
+                                MyMod.chainStateService.getClientState().applyTargetRulesSync(
+                                        token.connectionGeneration(), message.sequence, message.requestedRevision,
+                                        message.accepted, message.hasAccepted, policy);
+                            }
+                        } catch (IllegalArgumentException failure) {
+                            MyMod.LOG.warn("[TargetRules] 服务端规则正文非法，保留已确认快照", failure);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    @Override
+    public void handleClientTargetPolicyRoundBinding(final PacketTargetPolicyRoundBinding message, INetHandler handler) {
+        final ClientConnectionLifecycle.Token token = ClientConnectionLifecycle.captureForConnection(handler);
+        if (token == null || message == null || !message.valid) {
+            return;
+        }
+        ClientMainThreadDispatcher.tryRun(new Runnable() {
+            @Override
+            public void run() {
+                ClientConnectionLifecycle.runIfWorldCurrentAndActive(token, new Runnable() {
+                    @Override
+                    public void run() {
+                        if (MyMod.chainStateService == null || !isBusinessNetworkReady()) {
+                            return;
+                        }
+                        ChainSubMode subMode = null;
+                        for (ChainSubMode mode : ChainSubMode.values()) {
+                            if (mode.getRuleId().equals(message.mode)) {
+                                subMode = mode;
+                                break;
+                            }
+                        }
+                        if (subMode == null) {
+                            return;
+                        }
+                        boolean known = MyMod.chainStateService.getClientState().bindTargetPolicy(
+                                message.generation, message.serverRevision, message.playerRevision, subMode,
+                                message.seedRegistry.isEmpty() ? null : message.seedRegistry, message.seedMetadata,
+                                message.anchor);
+                        if (!known && MyMod.chainStateService.getClientState()
+                                .shouldRequestTargetPolicyResync(message.generation)) {
+                            TargetRulesNetwork.requestResync(message.generation);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /** 复用既有客户端 tick；仅缺失本轮绑定持续超时后补一次，不重发常态规则。 */
+    public static void pollMissingTargetPolicyResync() {
+        final ClientConnectionLifecycle.Token token = ClientConnectionLifecycle.capture();
+        if (!token.isWorldActive() || MyMod.chainStateService == null || clientPhaseProjection == null
+                || !MyMod.proxy.isBusinessNetworkReady()) {
+            return;
+        }
+        ClientConnectionLifecycle.runIfWorldCurrentAndActive(token, new Runnable() {
+            @Override
+            public void run() {
+                ChainPhase phase = clientPhaseProjection.getCurrentPhase();
+                boolean active = phase == ChainPhase.PLANNING || phase == ChainPhase.RUNNING
+                        || phase == ChainPhase.FINISHING;
+                int generation = clientPhaseProjection.getCurrentGeneration();
+                if (MyMod.chainStateService.getClientState().pollMissingTargetPolicyResync(
+                        generation, active, System.nanoTime())) {
+                    try {
+                        TargetRulesNetwork.requestResync(generation);
+                    } catch (RuntimeException failure) {
+                        MyMod.LOG.warn("[TargetRules] 本轮缺失绑定补同步发送失败，不反复重试", failure);
+                    } catch (LinkageError failure) {
+                        MyMod.LOG.warn("[TargetRules] 本轮补同步传输不可用，不反复重试", failure);
+                    }
+                }
+            }
+        });
     }
 
     private static void noteConfigSyncDispatchRejected() {
@@ -474,12 +575,13 @@ public class ClientProxy extends CommonProxy {
      *
      * @param phaseOrdinal 目标态 ordinal
      * @param generation   转移后的新代际
+     * @param serverRoundId 服务端真实轮次身份，零值合法
      * @param serverTick   发布时服务端 tick（诊断）
      * @param netHandler   入包连接 identity
      */
     @Override
     public void handleClientChainPhaseSnapshot(
-            int phaseOrdinal, int generation, long serverTick, INetHandler netHandler) {
+            int phaseOrdinal, int generation, long serverRoundId, long serverTick, INetHandler netHandler) {
         final ClientConnectionLifecycle.Token capturedToken =
                 ClientConnectionLifecycle.captureForConnection(netHandler);
         if (capturedToken == null || !capturedToken.isWorldActive()) {
@@ -487,6 +589,7 @@ public class ClientProxy extends CommonProxy {
         }
         final int capturedPhaseOrdinal = phaseOrdinal;
         final int capturedGeneration = generation;
+        final long capturedServerRoundId = serverRoundId;
         final long capturedServerTick = serverTick;
         ClientMainThreadDispatcher.run(new Runnable() {
             @Override
@@ -498,12 +601,18 @@ public class ClientProxy extends CommonProxy {
                             return;
                         }
                         ChainPhase[] phases = ChainPhase.values();
-                        ChainPhase toPhase = capturedPhaseOrdinal >= 0 && capturedPhaseOrdinal < phases.length
-                                ? phases[capturedPhaseOrdinal]
-                                : ChainPhase.IDLE;
+                        if (capturedPhaseOrdinal < 0 || capturedPhaseOrdinal >= phases.length
+                                || capturedGeneration < 0 || capturedServerRoundId < 0L) {
+                            return;
+                        }
+                        ChainPhase toPhase = phases[capturedPhaseOrdinal];
+                        if (toPhase == ChainPhase.IDLE && MyMod.chainStateService != null) {
+                            MyMod.chainStateService.getClientState().clearTargetRoundBinding(capturedGeneration);
+                        }
                         // from 填 IDLE 占位，订阅者消费 toPhase；gate 内仅执行短小 offer。
                         MyMod.clientChainEventBus.publish(new ChainPhaseChanged(
                                 null,
+                                capturedServerRoundId,
                                 capturedGeneration,
                                 ChainPhase.IDLE,
                                 toPhase,

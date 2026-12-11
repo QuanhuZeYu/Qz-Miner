@@ -7,6 +7,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubModeRegistry;
 import club.heiqi.qz_miner.chain.mode.ChainSubModeTrigger;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
 import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
@@ -36,20 +37,32 @@ public class GregTechCableReplacePlanner {
         }
 
         ChainPlayerState playerState = MyMod.chainStateService.getOrCreatePlayerState(player.getUniqueID());
-        if (!playerState.isChainKeyPressed() || playerState.isExecuting()) {
+        if (!playerState.isChainKeyPressed() || playerState.isExecuting()
+                || !playerState.hasAcceptedTargetRules()) {
             return;
         }
         if (ChainSubModeRegistry.getTrigger(playerState.getSelectedSubMode()) != ChainSubModeTrigger.LEFT_CLICK_BLOCK) {
             return;
         }
 
-        if (!CompatAdapters.cable().isCable(player.worldObj.getTileEntity(event.x, event.y, event.z))) {
+        ChainTarget target = new ChainTarget(event.x, event.y, event.z);
+        BlockSeedSnapshot seedSnapshot = new WorldBlockSeedResolver().resolve(player, target);
+        if (seedSnapshot == null || !seedSnapshot.getSampleTileIdentity().isResolved()
+                || seedSnapshot.getSampleMeta() < 0
+                || !CompatAdapters.cable().isCable(seedSnapshot.getSampleTileEntity())) {
             return;
         }
 
         // 仅主手线缆取得替换动作授权。
         ItemStack heldStack = player.inventory.getCurrentItem();
         if (!CompatAdapters.cable().isCableStack(heldStack)) {
+            return;
+        }
+
+        String registry = TargetPolicyBlockPredicate.registryName(seedSnapshot.getSampleBlock());
+        TargetPolicySnapshot targetPolicy = playerState.getTargetPolicy().forSeed(
+                playerState.getSelectedSubMode(), registry, seedSnapshot.getSampleMeta());
+        if (targetPolicy.isExcluded(registry, seedSnapshot.getSampleMeta())) {
             return;
         }
 
@@ -63,7 +76,8 @@ public class GregTechCableReplacePlanner {
                     ChainTickSource.currentServerTick(), ChainTickSource.nowNanos(),
                     event.x, event.y, event.z, player.dimension,
                     normalizeFace(event.face),
-                    0.0F, 0.0F, 0.0F));
+                    0.0F, 0.0F, 0.0F, seedSnapshot.getSampleBlock(), seedSnapshot.getSampleMeta(),
+                    seedSnapshot.getSampleTileIdentity()));
         }
     }
 

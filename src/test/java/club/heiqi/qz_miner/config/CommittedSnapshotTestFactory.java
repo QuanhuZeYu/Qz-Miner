@@ -11,9 +11,9 @@ public final class CommittedSnapshotTestFactory {
     private CommittedSnapshotTestFactory() {
     }
 
-    public static CommittedSnapshot create(long epoch, List<Map<String, Object>> groups) {
+    public static CommittedSnapshot create(long epoch, List<Map<String, Object>> rules) {
         ConfigDocument document = ConfigDocument.defaults(QzMinerConfigSchema.SCHEMA).withAll(
-                ConfigTestSupport.changes("client.objectGroups", groups));
+                ConfigTestSupport.changes("player.objectRules", rules));
         return new CommittedSnapshot(epoch, ConfigSemanticValidator.requireValid(document));
     }
 }

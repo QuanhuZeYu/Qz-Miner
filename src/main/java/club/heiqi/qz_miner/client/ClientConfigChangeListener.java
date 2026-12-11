@@ -9,8 +9,7 @@ import club.heiqi.qz_miner.config.ConfigSnapshotDispatch;
 import club.heiqi.qz_miner.config.ConfigSnapshotDispatch.Mailbox;
 import club.heiqi.qz_miner.config.ConfigValueBridge;
 import club.heiqi.qz_miner.network.PacketChainConfigRequest;
-import club.heiqi.qz_miner.network.PacketObjectGroupConfigRequest;
-import club.heiqi.qz_miner.network.ObjectGroupWireConfig;
+import club.heiqi.qz_miner.network.TargetRulesNetwork;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 import club.heiqi.qz_miner.thread.ServerMainThreadDispatcher;
@@ -33,6 +32,7 @@ public class ClientConfigChangeListener implements ConfigBootstrap.CommitListene
 
     private final Mailbox clientMailbox;
     private final Mailbox serverMailbox;
+    private ValidatedSnapshot lastRequestedSnapshot;
 
     public ClientConfigChangeListener() {
         this.clientMailbox = new Mailbox(
@@ -64,6 +64,7 @@ public class ClientConfigChangeListener implements ConfigBootstrap.CommitListene
                             MyMod.serverConfigHotApplyService.apply(committed);
                         } else {
                             ConfigValueBridge.applyGeneralFromSnapshot(committed.snapshot);
+                            TargetRulesNetwork.publishServerPolicy(committed);
                             if (MyMod.autoToolSwapServerBatchService != null) {
                                 MyMod.autoToolSwapServerBatchService.publishPolicy(committed);
                             }
@@ -122,9 +123,16 @@ public class ClientConfigChangeListener implements ConfigBootstrap.CommitListene
 
     private void publishClientAndRequest(CommittedSnapshot committed) {
         ConfigValueBridge.applyClientFromSnapshot(committed.snapshot);
-        syncClientRequestedChainConfig(committed.snapshot.chainRadius, committed.snapshot.chainMaxBlocks,
-                committed.snapshot.tunnelDirectionSource, committed.snapshot.miningToolPolicy, committed.epoch);
-        syncClientObjectGroups(committed);
+        ValidatedSnapshot snapshot = committed.snapshot;
+        if (lastRequestedSnapshot == null || snapshot.chainRadius != lastRequestedSnapshot.chainRadius
+                || snapshot.chainMaxBlocks != lastRequestedSnapshot.chainMaxBlocks
+                || snapshot.tunnelDirectionSource != lastRequestedSnapshot.tunnelDirectionSource
+                || !snapshot.miningToolPolicy.equals(lastRequestedSnapshot.miningToolPolicy)) {
+            syncClientRequestedChainConfig(snapshot.chainRadius, snapshot.chainMaxBlocks,
+                    snapshot.tunnelDirectionSource, snapshot.miningToolPolicy, committed.epoch);
+        }
+        lastRequestedSnapshot = snapshot;
+        syncClientTargetRules(committed, false);
     }
 
     /**
@@ -160,7 +168,7 @@ public class ClientConfigChangeListener implements ConfigBootstrap.CommitListene
             return;
         }
         ClientConnectionLifecycle.Token token = ClientConnectionLifecycle.capture();
-        if (!token.isConnectionActive()) {
+        if (!token.isConnectionActive() || !MyMod.proxy.isBusinessNetworkReady()) {
             return;
         }
         MiningToolPolicy previousPolicy = MyMod.chainStateService.getClientState().getAcceptedMiningToolPolicy();
@@ -184,19 +192,17 @@ public class ClientConfigChangeListener implements ConfigBootstrap.CommitListene
                 snapshot.tunnelDirectionSource, snapshot.miningToolPolicy, committed.epoch);
     }
 
-    /** 保存/回载 后发送完整对象组配置；revision 与 rules 使用同一不可变提交包装。 */
-    public static void syncClientObjectGroups(CommittedSnapshot committed) {
-        if (committed == null || MyMod.networkMain == null) {
+    /** 来源正文未变化则不发送，连接初次同步由生命周期强制种入。 */
+    public static void syncClientTargetRules(CommittedSnapshot committed, boolean force) {
+        if (committed == null || MyMod.networkMain == null || !MyMod.proxy.isBusinessNetworkReady()
+                || MyMod.chainStateService == null) {
             return;
         }
         ClientConnectionLifecycle.Token token = ClientConnectionLifecycle.capture();
-        if (!token.isConnectionActive() || MyMod.chainStateService == null) {
-            return;
+        if (token.isConnectionActive() && MyMod.chainStateService.getClientState().registerTargetRulesRequest(
+                token.connectionGeneration(), committed, force)) {
+            TargetRulesNetwork.sendPlayerRules(committed);
         }
-        MyMod.chainStateService.getClientState().registerObjectGroupRequest(
-                token.connectionGeneration(), committed);
-        MyMod.networkMain.network.sendToServer(new PacketObjectGroupConfigRequest(
-                ObjectGroupWireConfig.fromRuleSet(committed.epoch, committed.snapshot.objectGroups)));
     }
 
     private static boolean isIntegratedServerRunning() {

@@ -15,6 +15,7 @@ import club.heiqi.qz_miner.config.PreviewLodMode;
 import club.heiqi.qz_miner.config.PreviewRenderBackend;
 import club.heiqi.qz_miner.config.QzMinerConfigDefaults;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
+import club.heiqi.qz_miner.objectrule.ObjectRuleSet;
 import club.heiqi.qz_miner.toolswap.ToolSelector;
 import club.heiqi.qz_miner.toolswap.MiningToolMode;
 
@@ -69,6 +70,10 @@ public class Config {
     /** 服务端主线程已发布的工具池上限，独立于本机 client 字段发布时序。 */
     public static boolean serverAutoToolSwapEnabled = QzMinerConfigDefaults.CLIENT_AUTO_TOOL_SWAP_ENABLED;
     public static List<ToolSelector> autoToolPrioritySelectors = Collections.emptyList();
+    /** 服务端所属主线程已应用的本服约束，不代表远端服务器事实。 */
+    public static ObjectRuleSet serverObjectRules = ObjectRuleSet.EMPTY;
+    /** 本机已提交的个人偏好，自动入口仍须使用服务器确认策略。 */
+    public static ObjectRuleSet playerObjectRules = ObjectRuleSet.EMPTY;
     public static int clientPreviewMaxRadius = QzMinerConfigDefaults.CLIENT_PREVIEW_MAX_RADIUS;
     public static int clientPreviewMaxTargets = QzMinerConfigDefaults.CLIENT_PREVIEW_MAX_TARGETS;
     public static double clientPreviewAlphaFadeStartRadius =

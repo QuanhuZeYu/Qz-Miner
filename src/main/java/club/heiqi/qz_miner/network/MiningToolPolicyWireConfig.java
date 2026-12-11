@@ -14,7 +14,7 @@ import io.netty.buffer.ByteBuf;
 public final class MiningToolPolicyWireConfig {
 
     public static final int MAX_SELECTORS = 128;
-    public static final int MAX_PAYLOAD_BYTES = ObjectGroupWireConfig.MAX_PAYLOAD_BYTES;
+    public static final int MAX_PAYLOAD_BYTES = TargetRulesWireCodec.SECTION_MAX_BYTES;
     private static final int CONFIG_HEADER_BYTES = 20;
 
     private final int modeCode;
@@ -50,7 +50,7 @@ public final class MiningToolPolicyWireConfig {
             throw new IllegalArgumentException("工具策略配置帧超过 32KiB");
         }
         for (String value : values) {
-            if (ObjectGroupWireConfig.stringSize(value) - 2 > ObjectGroupWireConfig.MAX_STRING_BYTES) {
+            if (value.getBytes(java.nio.charset.Charset.forName("UTF-8")).length > TargetRulesWireCodec.MAX_STRING_BYTES) {
                 throw new IllegalArgumentException("工具选择器超过 1024 UTF-8 bytes");
             }
         }
@@ -70,7 +70,7 @@ public final class MiningToolPolicyWireConfig {
             }
             List<String> values = new ArrayList<String>(count);
             for (int i = 0; i < count; i++) {
-                String value = ObjectGroupWireConfig.readString(buf);
+                String value = TargetRulesWireCodec.readShortString(buf);
                 if (value == null) {
                     return invalid();
                 }
@@ -80,6 +80,8 @@ public final class MiningToolPolicyWireConfig {
                 return invalid();
             }
             return new MiningToolPolicyWireConfig(revision, modeCode, values, true);
+        } catch (IllegalArgumentException failure) {
+            return invalid();
         } catch (IndexOutOfBoundsException failure) {
             return invalid();
         }
@@ -93,7 +95,7 @@ public final class MiningToolPolicyWireConfig {
         buf.writeInt(modeCode);
         buf.writeInt(selectors.size());
         for (String selector : selectors) {
-            ObjectGroupWireConfig.writeString(buf, selector);
+            TargetRulesWireCodec.writeShortString(buf, selector);
         }
     }
 
@@ -119,7 +121,7 @@ public final class MiningToolPolicyWireConfig {
     public int encodedSize() {
         int size = 16;
         for (String selector : selectors) {
-            size += ObjectGroupWireConfig.stringSize(selector);
+            size += 2 + selector.getBytes(java.nio.charset.Charset.forName("UTF-8")).length;
         }
         return size;
     }

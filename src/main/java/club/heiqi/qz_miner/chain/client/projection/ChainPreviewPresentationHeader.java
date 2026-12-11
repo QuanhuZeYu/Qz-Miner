@@ -3,13 +3,14 @@ package club.heiqi.qz_miner.chain.client.projection;
 import club.heiqi.qz_miner.chain.client.ChainPreviewBackendDiagnostics;
 import club.heiqi.qz_miner.chain.client.ChainPreviewState;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
+import club.heiqi.qz_miner.chain.state.TargetRulesStatus;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
 /**
  * 预览表现的不可变标量快照，身份维度参与内容比较，目标集合由 ChainPreviewState 持有。
  * 场景提交计数取 GPU 事务确认，不代表屏幕像素可见量；executedCount 取客户端世界采样及位置去重。
- * configRevision 取提交 epoch，serverRoundId 当前使用零占位，服务端换代由阶段投影表达。
+ * configRevision 取预览启动时冻结的配置 epoch；规则呈现代际与本轮实际采用版本分开，generation 为轮次主身份。
  */
 @SideOnly(Side.CLIENT)
 public final class ChainPreviewPresentationHeader {
@@ -33,7 +34,8 @@ public final class ChainPreviewPresentationHeader {
     private final long lifecycleEpoch;
     private final long serverRoundId;
     private final long configRevision;
-    private final long objectGroupRevision;
+    private final long targetRulesRevision;
+    private final TargetRulesPresentation targetRules;
     private final boolean truncationSignalEnabled;
     private final boolean executionProgressEnabled;
     /**
@@ -68,10 +70,44 @@ public final class ChainPreviewPresentationHeader {
             long lifecycleEpoch,
             long serverRoundId,
             long configRevision,
-            long objectGroupRevision,
+            long targetRulesRevision,
             boolean truncationSignalEnabled,
             boolean executionProgressEnabled,
             ChainPreviewBackendDiagnostics backendDiagnostics,
+            long revision) {
+        this(phase, serverGeneration, previewGeneration, previewActive, previewCompleted, scannedCount,
+                matchedCount, sceneSubmittedCount, executedCount, truncationReason, truncatedCount, totalCount,
+                cancelReason, remoteRequestPending, remoteRequestId, worldIdentity, lifecycleEpoch, serverRoundId,
+                configRevision, targetRulesRevision, truncationSignalEnabled, executionProgressEnabled,
+                backendDiagnostics, TargetRulesPresentation.UNAVAILABLE, revision);
+    }
+
+    /** 构造带规则确认事实的完整快照；保留标量构造入口供未装配调用方安全降级。 */
+    ChainPreviewPresentationHeader(
+            ChainPhase phase,
+            int serverGeneration,
+            int previewGeneration,
+            boolean previewActive,
+            boolean previewCompleted,
+            int scannedCount,
+            int matchedCount,
+            int sceneSubmittedCount,
+            int executedCount,
+            ChainPreviewState.TruncationReason truncationReason,
+            int truncatedCount,
+            int totalCount,
+            ChainPreviewState.CancelReason cancelReason,
+            boolean remoteRequestPending,
+            int remoteRequestId,
+            long worldIdentity,
+            long lifecycleEpoch,
+            long serverRoundId,
+            long configRevision,
+            long targetRulesRevision,
+            boolean truncationSignalEnabled,
+            boolean executionProgressEnabled,
+            ChainPreviewBackendDiagnostics backendDiagnostics,
+            TargetRulesPresentation targetRules,
             long revision) {
         this.phase = phase == null ? ChainPhase.IDLE : phase;
         this.serverGeneration = serverGeneration;
@@ -94,7 +130,8 @@ public final class ChainPreviewPresentationHeader {
         this.lifecycleEpoch = lifecycleEpoch;
         this.serverRoundId = serverRoundId;
         this.configRevision = configRevision;
-        this.objectGroupRevision = objectGroupRevision;
+        this.targetRulesRevision = targetRulesRevision;
+        this.targetRules = targetRules == null ? TargetRulesPresentation.UNAVAILABLE : targetRules;
         this.truncationSignalEnabled = truncationSignalEnabled;
         this.executionProgressEnabled = executionProgressEnabled;
         this.backendDiagnostics = backendDiagnostics == null
@@ -195,19 +232,44 @@ public final class ChainPreviewPresentationHeader {
         return lifecycleEpoch;
     }
 
-    /** @return 服务端 round id（装配侧提供，0 表示未接线） */
+    /** @return 服务端 round id；零值合法，轮次身份以 serverGeneration 为主。 */
     public long getServerRoundId() {
         return serverRoundId;
     }
 
-    /** @return 配置 revision（装配侧提供，0 表示未接线） */
+    /** @return 展示预览实际冻结的配置 epoch；无确定场景时为零。 */
     public long getConfigRevision() {
         return configRevision;
     }
 
-    /** @return 对象组 revision（来自 ChainClientState.getServerObjectGroupRevision） */
-    public long getObjectGroupRevision() {
-        return objectGroupRevision;
+    /** @return 连接规则状态的呈现代际，不代表活动轮采用的来源版本。 */
+    public long getTargetRulesRevision() {
+        return targetRulesRevision;
+    }
+
+    /** @return 当前连接规则更新的确认状态；与活动轮冻结版本相互独立。 */
+    public TargetRulesStatus getTargetRulesStatus() {
+        return targetRules.status();
+    }
+
+    /** @return 展示轮是否已有精确可用的策略，合法空规则同样为 true。 */
+    public boolean isTargetPolicyConfirmed() {
+        return targetRules.isConfirmed();
+    }
+
+    /** @return 本地动作或活动阶段正等待本轮精确绑定，不回落到当前 ACK。 */
+    public boolean isTargetPolicyBindingPending() {
+        return targetRules.isBindingPending();
+    }
+
+    /** @return 展示轮实际采用的服务器规则版本；未知为 -1。 */
+    public long getServerRulesRevision() {
+        return targetRules.serverRevision();
+    }
+
+    /** @return 展示轮实际采用的个人规则版本；未知为 -1。 */
+    public long getPlayerRulesRevision() {
+        return targetRules.playerRevision();
     }
 
     /**
@@ -253,7 +315,7 @@ public final class ChainPreviewPresentationHeader {
 
     /**
      * @param other 候选 header
-     * @return 除 {@link #getRevision()} 外全部字段是否相等（含六个身份维度）
+     * @return 除 {@link #getRevision()} 外全部内容及身份字段是否相等
      */
     boolean sameContent(ChainPreviewPresentationHeader other) {
         if (other == null) {
@@ -275,7 +337,8 @@ public final class ChainPreviewPresentationHeader {
             && lifecycleEpoch == other.lifecycleEpoch
             && serverRoundId == other.serverRoundId
             && configRevision == other.configRevision
-            && objectGroupRevision == other.objectGroupRevision
+            && targetRulesRevision == other.targetRulesRevision
+            && targetRules.equals(other.targetRules)
             && truncationSignalEnabled == other.truncationSignalEnabled
             && executionProgressEnabled == other.executionProgressEnabled
             && backendDiagnostics.equals(other.backendDiagnostics)
@@ -306,10 +369,11 @@ public final class ChainPreviewPresentationHeader {
             lifecycleEpoch,
             serverRoundId,
             configRevision,
-            objectGroupRevision,
+            targetRulesRevision,
             truncationSignalEnabled,
             executionProgressEnabled,
             backendDiagnostics,
+            targetRules,
             nextRevision);
     }
 
@@ -343,7 +407,8 @@ public final class ChainPreviewPresentationHeader {
         result = 31 * result + (int) (lifecycleEpoch ^ (lifecycleEpoch >>> 32));
         result = 31 * result + (int) (serverRoundId ^ (serverRoundId >>> 32));
         result = 31 * result + (int) (configRevision ^ (configRevision >>> 32));
-        result = 31 * result + (int) (objectGroupRevision ^ (objectGroupRevision >>> 32));
+        result = 31 * result + (int) (targetRulesRevision ^ (targetRulesRevision >>> 32));
+        result = 31 * result + targetRules.hashCode();
         result = 31 * result + (truncationSignalEnabled ? 1 : 0);
         result = 31 * result + (executionProgressEnabled ? 1 : 0);
         result = 31 * result + (int) (revision ^ (revision >>> 32));
@@ -370,7 +435,9 @@ public final class ChainPreviewPresentationHeader {
             + ", lifecycle=" + lifecycleEpoch
             + ", round=" + serverRoundId
             + ", configRev=" + configRevision
-            + ", objectGroupRev=" + objectGroupRevision
+            + ", targetRulesRev=" + targetRulesRevision
+            + ", rules=" + targetRules.status() + "/" + targetRules.isConfirmed()
+            + ", ruleVersions=" + targetRules.serverRevision() + "/" + targetRules.playerRevision()
             + ", truncationSignal=" + truncationSignalEnabled
             + ", executionProgress=" + executionProgressEnabled
             + '}';

@@ -8,7 +8,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.chain.selection.CuboidBounds;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
-import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
 import net.minecraft.block.Block;
 
@@ -58,31 +58,31 @@ public class ChainSession {
         this(new ChainRequest(playerUUID, mode, subMode, origin, interactFace, interactHitX, interactHitY, interactHitZ, requestedChainRadius, requestedChainMaxBlocks));
     }
 
-    /** 创建带冻结模式扩展快照的单次会话。 */
+    /** 创建带冻结目标策略快照的单次会话。 */
     public ChainSession(UUID playerUUID, ChainMode mode, ChainSubMode subMode, ChainTarget origin,
             int interactFace, float interactHitX, float interactHitY, float interactHitZ,
-            int requestedChainRadius, int requestedChainMaxBlocks, ModeExtensionSnapshot modeExtension) {
+            int requestedChainRadius, int requestedChainMaxBlocks, TargetPolicySnapshot targetPolicy) {
         this(new ChainRequest(playerUUID, mode, subMode, origin, interactFace, interactHitX, interactHitY,
-                interactHitZ, requestedChainRadius, requestedChainMaxBlocks, modeExtension));
+                interactHitZ, requestedChainRadius, requestedChainMaxBlocks, targetPolicy));
     }
 
     /** 创建同时携带触发时交互 seed 的单次会话。 */
     public ChainSession(UUID playerUUID, ChainMode mode, ChainSubMode subMode, ChainTarget origin,
             int interactFace, float interactHitX, float interactHitY, float interactHitZ,
-            int requestedChainRadius, int requestedChainMaxBlocks, ModeExtensionSnapshot modeExtension,
+            int requestedChainRadius, int requestedChainMaxBlocks, TargetPolicySnapshot targetPolicy,
             Block seedBlock, int seedMeta, TileIdentityToken seedTileIdentity) {
         this(new ChainRequest(playerUUID, mode, subMode, origin, interactFace, interactHitX, interactHitY,
-                interactHitZ, requestedChainRadius, requestedChainMaxBlocks, modeExtension,
+                interactHitZ, requestedChainRadius, requestedChainMaxBlocks, targetPolicy,
                 seedBlock, seedMeta, seedTileIdentity));
     }
 
     /** 创建同时携带触发 seed 与冻结选区的单次会话。 */
     public ChainSession(UUID playerUUID, ChainMode mode, ChainSubMode subMode, ChainTarget origin,
             int interactFace, float interactHitX, float interactHitY, float interactHitZ,
-            int requestedChainRadius, int requestedChainMaxBlocks, ModeExtensionSnapshot modeExtension,
+            int requestedChainRadius, int requestedChainMaxBlocks, TargetPolicySnapshot targetPolicy,
             Block seedBlock, int seedMeta, TileIdentityToken seedTileIdentity, CuboidBounds cuboidBounds) {
         this(new ChainRequest(playerUUID, mode, subMode, origin, interactFace, interactHitX, interactHitY,
-                interactHitZ, requestedChainRadius, requestedChainMaxBlocks, modeExtension,
+                interactHitZ, requestedChainRadius, requestedChainMaxBlocks, targetPolicy,
                 seedBlock, seedMeta, seedTileIdentity, cuboidBounds));
     }
 
@@ -145,6 +145,11 @@ public class ChainSession {
 
     public ChainRequest getRequest() {
         return request;
+    }
+
+    /** @return 本轮请求冻结的目标策略 */
+    public TargetPolicySnapshot getTargetPolicy() {
+        return request == null ? TargetPolicySnapshot.EMPTY : request.getTargetPolicy();
     }
 
     /** @return 触发窗口冻结的 seed 方块，可为 null */

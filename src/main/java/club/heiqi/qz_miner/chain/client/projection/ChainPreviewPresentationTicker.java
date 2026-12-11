@@ -8,8 +8,6 @@ import club.heiqi.qz_miner.chain.client.ChainPreviewController;
 import club.heiqi.qz_miner.chain.client.ChainPreviewRenderer;
 import club.heiqi.qz_miner.chain.client.ChainPreviewState;
 import club.heiqi.qz_miner.chain.client.ChainPreviewVisualSettings;
-import club.heiqi.qz_miner.config.CommittedSnapshot;
-import club.heiqi.qz_miner.config.ConfigBootstrap;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
@@ -31,11 +29,13 @@ public final class ChainPreviewPresentationTicker {
 
     /** 生命周期 epoch：清理入口自增，用于 header 失效与订阅者重置。 */
     private static volatile long lifecycleEpoch;
+    private static ChainPreviewPresentationTicker activeTicker;
 
     private final ChainPreviewPresentationProjection projection;
     /** 随 ticker 装配并按生命周期重置的执行进度采样器。 */
     private final ChainPreviewExecutionProgress executionProgress = new ChainPreviewExecutionProgress();
     private boolean registered;
+    private long sampledLifecycleEpoch = Long.MIN_VALUE;
     /** 按真实世界实例复用的探针缓存。 */
     private World probeWorld;
     private ChainPreviewExecutionProgress.WorldProbe worldProbe;
@@ -55,6 +55,7 @@ public final class ChainPreviewPresentationTicker {
             return;
         }
         registered = true;
+        activeTicker = this;
         executionProgress.install(MyMod.clientChainEventBus);
         FMLCommonHandler.instance().bus().register(this);
     }
@@ -95,6 +96,17 @@ public final class ChainPreviewPresentationTicker {
         ChainPreviewState previewState = controller.getPreviewState();
         long worldIdentity = worldIdentity(world);
         boolean executionProgressEnabled = Config.clientPreviewExecutionProgress;
+        if (sampledLifecycleEpoch != lifecycleEpoch) {
+            clearForLifecycle();
+            sampledLifecycleEpoch = lifecycleEpoch;
+            if (registered) {
+                executionProgress.install(MyMod.clientChainEventBus);
+            }
+        }
+        if (!executionProgressEnabled) {
+            probeWorld = null;
+            worldProbe = null;
+        }
         executionProgress.sample(
             previewState,
             executionProgressEnabled ? probeFor(world) : null,
@@ -110,8 +122,8 @@ public final class ChainPreviewPresentationTicker {
             worldIdentity,
             lifecycleEpoch,
             serverRoundId(),
-            configRevision(),
-            objectGroupRevision(),
+            controller.getPreviewConfigRevision(),
+            controller.getTargetRulesRevision(),
             ChainPreviewVisualSettings.current().isTruncationSignalEnabled(),
             executionProgressEnabled,
             executionProgress.getExecutedCount(),
@@ -181,6 +193,10 @@ public final class ChainPreviewPresentationTicker {
     /** 生命周期清理（断线/世界卸载/连接接管）：epoch 自增，使订阅者与 header 失效。 */
     public static void bumpLifecycleEpoch() {
         lifecycleEpoch++;
+        ChainPreviewPresentationTicker ticker = activeTicker;
+        if (ticker != null) {
+            ticker.clearForLifecycle();
+        }
     }
 
     /** @return 当前生命周期 epoch */
@@ -197,21 +213,17 @@ public final class ChainPreviewPresentationTicker {
         return ((long) System.identityHashCode(world) << 32) | (dimension & 0xFFFFFFFFL);
     }
 
-    /** @return 配置 epoch；无客户端提交时为 0（未接线） */
-    private static long configRevision() {
-        CommittedSnapshot committed = ConfigBootstrap.currentCommittedSnapshot();
-        return committed == null ? 0L : committed.epoch;
+    /** 统一生命周期入口同步释放世界探针与进度窗口；下一次 tick 沿原订阅恢复。 */
+    private void clearForLifecycle() {
+        probeWorld = null;
+        worldProbe = null;
+        executionProgress.dispose();
+        lastBackendDiagnostics = ChainPreviewBackendDiagnostics.DISABLED;
     }
 
-    /** @return 对象组 revision；状态服务未初始化时为 0 */
-    private static long objectGroupRevision() {
-        return MyMod.chainStateService == null
-            ? 0L
-            : MyMod.chainStateService.getClientState().getServerObjectGroupRevision();
-    }
-
-    /** @return 服务端 round id；客户端当前无来源，恒 0（未接线） */
+    /** @return 当前阶段快照携带的服务端 round id；零值合法。 */
     private static long serverRoundId() {
-        return 0L;
+        ClientPhaseProjection phase = ClientProxy.clientPhaseProjection;
+        return phase == null ? 0L : phase.getServerRoundId();
     }
 }

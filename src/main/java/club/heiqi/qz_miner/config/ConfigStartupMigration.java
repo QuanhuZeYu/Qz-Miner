@@ -18,7 +18,7 @@ import club.heiqi.uilib.ui.config.ConfigException;
 import club.heiqi.uilib.ui.config.ConfigKey;
 import club.heiqi.uilib.ui.config.ConfigSchema;
 
-/** 仅启动时使用：旧 cfg 导入、旧预算收敛、无效 YAML 的备份恢复。 */
+/** 仅启动时使用：旧 cfg 导入与旧预算收敛，已有非法 YAML 保留原文并失败。 */
 final class ConfigStartupMigration {
     private static final ConfigCodec<Double> OPTIONAL_NUMBER = ConfigCodecs.nullable(ConfigCodecs.DOUBLE);
     // 旧预算已经退役，非法旧值按历史规则回默认；普通业务键仍使用严格 codec。
@@ -56,18 +56,13 @@ final class ConfigStartupMigration {
                 return readStrict(yaml);
             } catch (ConfigException invalid) {
                 if (isLegacyBudgetPath(invalid.path())) {
-                    ConfigDocument migrated;
-                    try {
-                        migrated = migrateBudget(yaml);
-                    } catch (ConfigException invalidMigration) {
-                        return recoverInvalid(yaml, invalidMigration);
-                    }
+                    ConfigDocument migrated = migrateBudget(yaml);
                     // 合法候选的备份与写入异常向上传递，由调用方保留失败状态。
                     backup(yaml, "pre-5.3-budget-migration");
                     ConfigStorage.write(yaml.toPath(), migrated);
                     return migrated;
                 }
-                return recoverInvalid(yaml, invalid);
+                throw invalid;
             }
         }
         ConfigDocument candidate = ConfigDocument.defaults(QzMinerConfigSchema.SCHEMA);
@@ -104,16 +99,6 @@ final class ConfigStartupMigration {
         ConfigDocument document = ConfigDocument.read(QzMinerConfigSchema.SCHEMA, yaml.toPath());
         ConfigSemanticValidator.requireValid(document);
         return document;
-    }
-
-    private static ConfigDocument recoverInvalid(File yaml, ConfigException invalid) throws IOException {
-        MyMod.LOG.error("Existing YAML rejected; rebuilding defaults: {}", invalid.getMessage());
-        backup(yaml, "invalid");
-        ConfigDocument defaults = ConfigDocument.defaults(QzMinerConfigSchema.SCHEMA);
-        ConfigSemanticValidator.requireValid(defaults);
-        // 备份成功后原子替换；写入失败保留原文件。
-        ConfigStorage.write(yaml.toPath(), defaults);
-        return defaults;
     }
 
     private static ConfigDocument migrateBudget(File yaml) throws IOException {

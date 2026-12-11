@@ -55,7 +55,8 @@ public class ConfigBootstrapTest {
         Assert.assertEquals(QzMinerConfigDefaults.GREETING, Config.greeting);
         Assert.assertTrue(Config.clientEnablePreviewRender);
         Assert.assertTrue(Config.autoToolSwapEnabled);
-        Assert.assertEquals(QzMinerConfigDefaults.objectGroups(), first.get(QzMinerConfigSchema.OBJECT_GROUPS));
+        Assert.assertEquals(QzMinerConfigSchema.PLAYER_OBJECT_RULES.defaultValue(),
+                first.get(QzMinerConfigSchema.PLAYER_OBJECT_RULES));
         try {
             ConfigBootstrap.bootstrap(new File(directory, "another"), null);
             Assert.fail("不同目录不能重复启动配置权威");
@@ -147,7 +148,7 @@ public class ConfigBootstrapTest {
     }
 
     @Test
-    public void invalidYamlIsBackedUpByteForByteAndDoesNotReadOrRetireCfg() throws Exception {
+    public void invalidYamlFailsWithoutChangingOriginalOrReadingOrRetiringCfg() throws Exception {
         String[] invalid = {"this: [is: not: valid: yaml:::", "general:\n  chainRadius: 12.6\n",
                 "general:\n  chainRadius: '42'\n", "general: nope\n", "client: null\n",
                 "customRoot:\n  retained: keep-me\n", "general.chainRadius: 12\n",
@@ -161,12 +162,15 @@ public class ConfigBootstrapTest {
             File cfg = legacyCfg(caseDir, 99, 2.0, 6.0, 12);
             byte[] originalCfg = Files.readAllBytes(cfg.toPath());
             ConfigTestSupport.reset();
-            ConfigBootstrap.bootstrap(caseDir, cfg);
+            try {
+                ConfigBootstrap.bootstrap(caseDir, cfg);
+                Assert.fail("非法 YAML 必须明确失败");
+            } catch (RuntimeException expected) {
+                assertUnpublished();
+            }
             Assert.assertEquals(QzMinerConfigDefaults.CHAIN_RADIUS, Config.chainRadius);
-            assertBackupBytes(caseDir, "invalid", original);
+            Assert.assertArrayEquals(original, Files.readAllBytes(yaml.toPath()));
             Assert.assertArrayEquals(originalCfg, Files.readAllBytes(cfg.toPath()));
-            Assert.assertTrue(ConfigSemanticValidator.validate(ConfigDocument.read(QzMinerConfigSchema.SCHEMA,
-                    yaml.toPath())).isValid());
         }
     }
 
@@ -223,14 +227,15 @@ public class ConfigBootstrapTest {
             try (SeekableByteChannel held = holdFile(yaml, "NOSHARE_DELETE")) {
                 try {
                     ConfigBootstrap.bootstrap(caseDir, null);
-                    Assert.fail("实际共享锁必须阻止迁移/默认恢复的原子替换");
-                } catch (IllegalStateException expected) {
+                    Assert.fail("迁移写失败或非法 YAML 均不能发布启动状态");
+                } catch (RuntimeException expected) {
                     Assert.assertEquals("sentinel", Config.greeting);
                     assertUnpublished();
                 }
             }
             Assert.assertArrayEquals(original, Files.readAllBytes(yaml.toPath()));
-            Assert.assertTrue(hasBackup(caseDir, i == 0 ? "pre-5.3-budget-migration" : "invalid"));
+            Assert.assertEquals(i == 0, hasBackup(caseDir,
+                    i == 0 ? "pre-5.3-budget-migration" : "invalid"));
         }
     }
 

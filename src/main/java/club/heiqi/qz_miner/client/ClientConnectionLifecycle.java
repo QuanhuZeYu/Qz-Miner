@@ -504,7 +504,25 @@ public final class ClientConnectionLifecycle {
         }
     }
 
-    /** init 与 ready 均完成时为当前 connection generation 恰好认领一次镜像重放。 */
+    /** 远端通道可用不代表 endpoint 已登记；此事实只由合法服务端 S2C 种入。 */
+    public static boolean isServerReady(Token captured) {
+        synchronized (LIFECYCLE_MONITOR) {
+            return isConnectionCurrentAndActiveLocked(captured)
+                    && serverReadyGeneration == captured.connectionGeneration;
+        }
+    }
+
+    /** 同连接撤销通道后释放一次回放资格，保留已经验证的 endpoint-ready 身份。 */
+    public static void invalidateReadyReplay(Token captured) {
+        synchronized (LIFECYCLE_MONITOR) {
+            if (isConnectionCurrentAndActiveLocked(captured)
+                    && replayClaimedGeneration == captured.connectionGeneration) {
+                replayClaimedGeneration = -1L;
+            }
+        }
+    }
+
+    /** init 与 ready 均完成时认领一次镜像重放；通道撤销仅由明确事件重新开放资格。 */
     public static boolean claimReadyReplay(Token captured) {
         synchronized (LIFECYCLE_MONITOR) {
             if (!isConnectionCurrentAndActiveLocked(captured)) {

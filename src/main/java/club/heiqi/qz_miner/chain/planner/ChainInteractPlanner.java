@@ -10,6 +10,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubModeTrigger;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
 import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import net.minecraft.block.Block;
 import net.minecraft.entity.player.EntityPlayerMP;
@@ -49,7 +50,8 @@ public class ChainInteractPlanner {
         }
 
         ChainPlayerState playerState = MyMod.chainStateService.getOrCreatePlayerState(player.getUniqueID());
-        if (!playerState.isChainKeyPressed() || playerState.isExecuting()) {
+        if (!playerState.isChainKeyPressed() || playerState.isExecuting()
+                || !playerState.hasAcceptedTargetRules()) {
             return;
         }
         ChainSubMode selectedSubMode = playerState.getSelectedSubMode();
@@ -64,6 +66,12 @@ public class ChainInteractPlanner {
 
         // 在原右键窗口冻结 block/meta/TE token，保留交互前种子供后续规划使用。
         FrozenInteractSeed frozenSeed = freezeInteractSeed(player, resolvedTarget);
+        String registry = TargetPolicyBlockPredicate.registryName(frozenSeed.block);
+        TargetPolicySnapshot targetPolicy = playerState.getTargetPolicy().forSeed(
+                selectedSubMode, registry, frozenSeed.metadata);
+        if (targetPolicy.isExcluded(registry, frozenSeed.metadata)) {
+            return;
+        }
         HitOffset hitOffset = resolveHitOffset(resolvedTarget);
         // 主线程发布右键观测，携带冻结命中偏移；输入代际由状态机按当前阶段处理。
         if (MyMod.chainEventBus != null) {

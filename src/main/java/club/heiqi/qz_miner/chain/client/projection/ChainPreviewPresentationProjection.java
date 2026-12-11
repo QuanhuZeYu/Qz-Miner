@@ -8,6 +8,8 @@ import club.heiqi.qz_miner.chain.client.ChainPreviewBackendDiagnostics;
 import club.heiqi.qz_miner.chain.client.ChainPreviewController;
 import club.heiqi.qz_miner.chain.client.ChainPreviewState;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
+import club.heiqi.qz_miner.chain.state.TargetRulesStatus;
+import club.heiqi.qz_miner.objectrule.TargetPolicy;
 import cpw.mods.fml.relauncher.Side;
 import cpw.mods.fml.relauncher.SideOnly;
 
@@ -45,6 +47,7 @@ public final class ChainPreviewPresentationProjection {
     /** 发布 revision 水位：原子自增，保证 checkThread 仅告警时也不出现重复 revision / 丢通知。 */
     private final AtomicLong publishedRevision = new AtomicLong();
     private volatile Thread mainThread;
+    private TargetRulesPresentation targetRules = TargetRulesPresentation.UNAVAILABLE;
 
     /**
      * @return 当前装配的投影实例；未装配返回 null（HUD 必须按 null 降级）
@@ -122,7 +125,7 @@ public final class ChainPreviewPresentationProjection {
     }
 
     /**
-     * 发布候选 header：与当前 header 内容（含六个身份维度）不同才发布新 revision 并通知订阅者。
+     * 发布候选 header：与当前 header 内容及身份不同才发布新 revision 并通知订阅者。
      *
      * @param candidate 候选 header，null 视为无操作
      * @return 发布后的当前 header（内容未变时返回原实例）
@@ -152,9 +155,9 @@ public final class ChainPreviewPresentationProjection {
      * @param phaseProjection 客户端阶段投影
      * @param worldIdentity 世界身份（装配侧提供，未接线传 0）
      * @param lifecycleEpoch 生命周期 epoch（装配侧提供，未接线传 0）
-     * @param serverRoundId 服务端 round id（装配侧提供，未接线传 0）
-     * @param configRevision 配置 revision（装配侧提供，未接线传 0）
-     * @param objectGroupRevision 对象组 revision（来自 ChainClientState）
+     * @param serverRoundId 当前阶段快照携带的服务端 round id，零值合法
+     * @param configRevision 展示预览冻结的配置 epoch，无确定场景传 0
+     * @param targetRulesRevision 连接规则状态的呈现代际（不代表本轮采用版本）
      * @param truncationSignalEnabled 截断可见开关（装配点从 settings 快照取值；未接线传 false）
      * @return 发布后的当前 header
      */
@@ -166,7 +169,7 @@ public final class ChainPreviewPresentationProjection {
             long lifecycleEpoch,
             long serverRoundId,
             long configRevision,
-            long objectGroupRevision,
+            long targetRulesRevision,
             boolean truncationSignalEnabled) {
         return sampleAndPublish(
             previewState,
@@ -176,7 +179,7 @@ public final class ChainPreviewPresentationProjection {
             lifecycleEpoch,
             serverRoundId,
             configRevision,
-            objectGroupRevision,
+            targetRulesRevision,
             truncationSignalEnabled,
             false,
             0,
@@ -203,7 +206,7 @@ public final class ChainPreviewPresentationProjection {
             long lifecycleEpoch,
             long serverRoundId,
             long configRevision,
-            long objectGroupRevision,
+            long targetRulesRevision,
             boolean truncationSignalEnabled,
             boolean executionProgressEnabled,
             int executedCount,
@@ -224,6 +227,13 @@ public final class ChainPreviewPresentationProjection {
                 ? ChainPreviewState.CancelReason.NONE : previewState.getCancelReason();
         boolean remoteRequestPending = previewController != null && previewController.isRemotePreviewPending();
         int remoteRequestId = previewController == null ? 0 : previewController.getRemotePreviewRequestId();
+        TargetRulesStatus status = previewController == null ? TargetRulesStatus.UNAVAILABLE
+                : previewController.getTargetRulesStatus();
+        TargetPolicy policy = previewController == null ? null : previewController.getPresentationTargetPolicy();
+        boolean bindingPending = previewController != null && previewController.isTargetPolicyBindingPending();
+        if (!targetRules.matches(status, policy, bindingPending)) {
+            targetRules = new TargetRulesPresentation(status, policy, bindingPending);
+        }
         return project(new ChainPreviewPresentationHeader(
             phase,
             serverGeneration,
@@ -244,10 +254,11 @@ public final class ChainPreviewPresentationProjection {
             lifecycleEpoch,
             serverRoundId,
             configRevision,
-            objectGroupRevision,
+            targetRulesRevision,
             truncationSignalEnabled,
             executionProgressEnabled,
             backendDiagnostics,
+            targetRules,
             0L));
     }
 
@@ -255,6 +266,7 @@ public final class ChainPreviewPresentationProjection {
     public void clear() {
         checkThread("clear");
         currentHeader = null;
+        targetRules = TargetRulesPresentation.UNAVAILABLE;
         publishedRevision.set(0L);
     }
 

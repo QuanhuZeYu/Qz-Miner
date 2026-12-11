@@ -4,6 +4,7 @@ import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
 import net.minecraft.block.Block;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.init.Blocks;
 import net.minecraft.tileentity.TileEntity;
 
 /**
@@ -14,6 +15,7 @@ public class SameBlockMatcher implements ChainBlockMatcher {
     private final Block sampleBlock;
     private final int sampleMeta;
     private final TileIdentityToken sampleTileIdentity;
+    private final RuleReadContext reads;
 
     /**
      * 创建同类方块匹配器。
@@ -28,26 +30,43 @@ public class SameBlockMatcher implements ChainBlockMatcher {
 
     /** 创建使用主线程冻结纯值身份的同类方块匹配器。 */
     public SameBlockMatcher(Block sampleBlock, int sampleMeta, TileIdentityToken sampleTileIdentity) {
+        this(sampleBlock, sampleMeta, sampleTileIdentity, null);
+    }
+
+    private SameBlockMatcher(Block sampleBlock, int sampleMeta, TileIdentityToken sampleTileIdentity,
+            RuleReadContext reads) {
         this.sampleBlock = sampleBlock;
         this.sampleMeta = sampleMeta;
         this.sampleTileIdentity = sampleTileIdentity == null ? TileIdentityToken.unresolved() : sampleTileIdentity;
+        this.reads = reads;
     }
 
     @Override
     public ChainBlockMatcher withRuleReads(final RuleReadContext reads) {
-        return (player, target) -> matches(player, target, reads);
+        return new SameBlockMatcher(sampleBlock, sampleMeta, sampleTileIdentity, reads);
     }
 
     @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
-        return matches(player, target, RuleReadContext.live(player == null ? null : player.worldObj));
+        return matchesDomain(player, target) && matchesSimilarity(player, target);
     }
 
-    private boolean matches(EntityPlayer player, ChainTarget target, RuleReadContext reads) {
-        if (player == null || target == null) {
+    @Override
+    public boolean matchesDomain(EntityPlayer player, ChainTarget target) {
+        if (player == null || player.worldObj == null || target == null) {
             return false;
         }
+        RuleReadContext.BlockRead read = source(player).read(target);
+        return read.isAvailable() && read.block() != Blocks.air;
+    }
 
-        return ChainBlockIdentity.matchesRead(reads.read(target), sampleBlock, sampleMeta, sampleTileIdentity, target);
+    @Override
+    public boolean matchesSimilarity(EntityPlayer player, ChainTarget target) {
+        return player != null && target != null && ChainBlockIdentity.matchesRead(
+                source(player).read(target), sampleBlock, sampleMeta, sampleTileIdentity, target);
+    }
+
+    private RuleReadContext source(EntityPlayer player) {
+        return reads == null ? RuleReadContext.live(player.worldObj) : reads;
     }
 }

@@ -6,7 +6,7 @@ import java.util.Set;
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
-import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import net.minecraft.block.Block;
 import net.minecraft.tileentity.TileEntity;
@@ -32,8 +32,8 @@ public class ChainSearchContext {
     private final ChainSubMode subMode;
     private final int maxRadius;
     private final int maxTargets;
-    private final ModeExtensionSnapshot modeExtension;
-    private final FrozenModePredicate frozenModePredicate;
+    private final TargetPolicySnapshot targetPolicy;
+    private final TargetPolicyBlockPredicate targetPredicate;
     private final Queue<ChainTarget> currentFrontier;
     private final Queue<ChainTarget> nextFrontier;
     private final Set<ChainTarget> visited;
@@ -75,9 +75,9 @@ public class ChainSearchContext {
     public ChainSearchContext(
         World world, ChainTarget origin, Block sampleBlock, int sampleMeta, TileEntity sampleTileEntity,
         ChainSubMode subMode, int maxRadius, int maxTargets, Queue<ChainTarget> currentFrontier,
-        Queue<ChainTarget> nextFrontier, Set<ChainTarget> visited, ModeExtensionSnapshot modeExtension) {
+        Queue<ChainTarget> nextFrontier, Set<ChainTarget> visited, TargetPolicySnapshot targetPolicy) {
         this(world, origin, sampleBlock, sampleMeta, CompatAdapters.captureTileIdentity(sampleTileEntity),
-                sampleTileEntity, subMode, maxRadius, maxTargets, currentFrontier, nextFrontier, visited, modeExtension);
+                sampleTileEntity, subMode, maxRadius, maxTargets, currentFrontier, nextFrontier, visited, targetPolicy);
     }
 
     /** 创建显式携带纯值种子身份的搜索上下文。 */
@@ -85,9 +85,9 @@ public class ChainSearchContext {
         World world, ChainTarget origin, Block sampleBlock, int sampleMeta,
         TileIdentityToken sampleTileIdentity, TileEntity sampleTileEntity,
         ChainSubMode subMode, int maxRadius, int maxTargets, Queue<ChainTarget> currentFrontier,
-        Queue<ChainTarget> nextFrontier, Set<ChainTarget> visited, ModeExtensionSnapshot modeExtension) {
+        Queue<ChainTarget> nextFrontier, Set<ChainTarget> visited, TargetPolicySnapshot targetPolicy) {
         this(world, origin, sampleBlock, sampleMeta, sampleTileIdentity, sampleTileEntity, subMode,
-                maxRadius, maxTargets, currentFrontier, nextFrontier, visited, modeExtension, null);
+                maxRadius, maxTargets, currentFrontier, nextFrontier, visited, targetPolicy, null);
     }
 
     /** 供同包验证注入方块读取器，生产入口沿当前 World 读取。 */
@@ -95,7 +95,7 @@ public class ChainSearchContext {
         World world, ChainTarget origin, Block sampleBlock, int sampleMeta,
         TileIdentityToken sampleTileIdentity, TileEntity sampleTileEntity,
         ChainSubMode subMode, int maxRadius, int maxTargets, Queue<ChainTarget> currentFrontier,
-        Queue<ChainTarget> nextFrontier, Set<ChainTarget> visited, ModeExtensionSnapshot modeExtension,
+        Queue<ChainTarget> nextFrontier, Set<ChainTarget> visited, TargetPolicySnapshot targetPolicy,
         PlanningCandidateGate.CandidateBlockReader planningCandidateBlockReader) {
         this.world = world;
         this.origin = origin;
@@ -106,8 +106,8 @@ public class ChainSearchContext {
         this.subMode = subMode;
         this.maxRadius = maxRadius;
         this.maxTargets = maxTargets;
-        this.modeExtension = modeExtension == null ? ModeExtensionSnapshot.EMPTY : modeExtension;
-        this.frozenModePredicate = new FrozenModePredicate(this.modeExtension);
+        this.targetPolicy = targetPolicy == null ? TargetPolicySnapshot.EMPTY : targetPolicy;
+        this.targetPredicate = new TargetPolicyBlockPredicate(this.targetPolicy);
         this.currentFrontier = currentFrontier;
         this.nextFrontier = nextFrontier;
         this.visited = visited;
@@ -166,13 +166,13 @@ public class ChainSearchContext {
         return maxTargets;
     }
 
-    public ModeExtensionSnapshot getModeExtension() {
-        return modeExtension;
+    public TargetPolicySnapshot getTargetPolicy() {
+        return targetPolicy;
     }
 
-    /** @return 与 matcher/filter 共享的冻结对象组谓词 */
-    public FrozenModePredicate getFrozenModePredicate() {
-        return frozenModePredicate;
+    /** @return 与 matcher/filter 共享的冻结目标策略谓词 */
+    public TargetPolicyBlockPredicate getTargetPredicate() {
+        return targetPredicate;
     }
 
     public Queue<ChainTarget> getCurrentFrontier() {

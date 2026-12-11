@@ -18,6 +18,7 @@ import club.heiqi.qz_miner.chain.state.ChainClientState;
 import club.heiqi.qz_miner.chain.state.ChainStateService;
 import club.heiqi.qz_miner.chain.statemachine.ChainPhase;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
+import club.heiqi.qz_miner.objectrule.TargetPolicy;
 
 /**
  * 装配真实 controller、阶段投影与状态服务，验证 seed 租约及预览锁定行为。
@@ -114,7 +115,7 @@ public class ChainPreviewControllerTest {
     private static PreviewInputSnapshot inputSnapshot(
             Object world, ChainTarget target, int face, ChainMode mode, ChainSubMode subMode,
             ChainPreviewVisualSettings settings) {
-        return new PreviewInputSnapshot(world, target, face, mode, subMode, 8, 4096, settings, 0L, 0L);
+        return new PreviewInputSnapshot(world, target, face, mode, subMode, 8, 4096, settings, 0L, TargetPolicy.EMPTY);
     }
 
     @Test

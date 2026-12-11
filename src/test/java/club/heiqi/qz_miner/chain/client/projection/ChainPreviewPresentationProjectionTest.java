@@ -20,7 +20,7 @@ public class ChainPreviewPresentationProjectionTest {
     private static final long LIFECYCLE = 2L;
     private static final long ROUND = 7L;
     private static final long CONFIG_REV = 5L;
-    private static final long OBJECT_GROUP_REV = 4L;
+    private static final long TARGET_RULES_REV = 4L;
 
     @Test
     public void sampleAndPublishMapsStateControllerAndPhaseFields() {
@@ -46,7 +46,7 @@ public class ChainPreviewPresentationProjectionTest {
 
         ChainPreviewPresentationHeader header = projection.sampleAndPublish(
             state, new ChainPreviewController(), phaseProjection,
-            WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true);
+            WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
 
         Assert.assertEquals(1, received.size());
         Assert.assertSame(header, received.get(0));
@@ -71,7 +71,7 @@ public class ChainPreviewPresentationProjectionTest {
         Assert.assertEquals(LIFECYCLE, header.getLifecycleEpoch());
         Assert.assertEquals(ROUND, header.getServerRoundId());
         Assert.assertEquals(CONFIG_REV, header.getConfigRevision());
-        Assert.assertEquals(OBJECT_GROUP_REV, header.getObjectGroupRevision());
+        Assert.assertEquals(TARGET_RULES_REV, header.getTargetRulesRevision());
         Assert.assertTrue("截断可见开关必须在 header 上可零分配读取", header.isTruncationSignalEnabled());
     }
 
@@ -94,38 +94,38 @@ public class ChainPreviewPresentationProjectionTest {
         });
 
         ChainPreviewPresentationHeader first = projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true);
+            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
         Assert.assertEquals(1, notifications[0]);
         Assert.assertEquals(1L, first.getRevision());
 
         ChainPreviewPresentationHeader same = projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true);
+            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
         Assert.assertSame("内容不变不得重新发布", first, same);
         Assert.assertEquals(1, notifications[0]);
 
         Assert.assertNotSame(first, projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD + 1L, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true));
+            state, controller, phaseProjection, WORLD + 1L, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true));
         Assert.assertNotSame(first, projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD, LIFECYCLE + 1L, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true));
+            state, controller, phaseProjection, WORLD, LIFECYCLE + 1L, ROUND, CONFIG_REV, TARGET_RULES_REV, true));
         Assert.assertNotSame(first, projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND + 1L, CONFIG_REV, OBJECT_GROUP_REV, true));
+            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND + 1L, CONFIG_REV, TARGET_RULES_REV, true));
         Assert.assertNotSame(first, projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV + 1L, OBJECT_GROUP_REV, true));
+            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV + 1L, TARGET_RULES_REV, true));
         Assert.assertNotSame(first, projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV + 1L, true));
+            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV + 1L, true));
         Assert.assertEquals("五个身份维度各触发一次发布", 6, notifications[0]);
         Assert.assertEquals(6L, projection.currentHeader().getRevision());
 
         ClientPhaseProjection nextServerGeneration = new ClientPhaseProjection();
         nextServerGeneration.update(ChainPhase.RUNNING, 2, 20L);
         Assert.assertNotSame(first, projection.sampleAndPublish(
-            state, controller, nextServerGeneration, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true));
+            state, controller, nextServerGeneration, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true));
 
         int nextPreviewGeneration = state.begin(
             new ChainTarget(1, 1, 1), ChainPreviewSemanticClass.SUB_MODE_LOCAL);
         state.addPreviewTarget(nextPreviewGeneration, new ChainTarget(1, 1, 1));
         ChainPreviewPresentationHeader afterGenerationChange = projection.sampleAndPublish(
-            state, controller, nextServerGeneration, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true);
+            state, controller, nextServerGeneration, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
         Assert.assertEquals(nextPreviewGeneration, afterGenerationChange.getPreviewGeneration());
         Assert.assertEquals(8, notifications[0]);
     }
@@ -157,7 +157,7 @@ public class ChainPreviewPresentationProjectionTest {
         Assert.assertEquals(2, projection.getListenerCount());
 
         projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true);
+            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
         Assert.assertEquals("抛异常的订阅者不得影响其他订阅者", 1, healthy[0]);
 
         throwingSubscription.unsubscribe();
@@ -166,7 +166,7 @@ public class ChainPreviewPresentationProjectionTest {
         projection.clear();
         Assert.assertNull(projection.currentHeader());
         projection.sampleAndPublish(
-            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, OBJECT_GROUP_REV, true);
+            state, controller, phaseProjection, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
         Assert.assertEquals("clear 后 revision 水位重置，订阅保留", 2, healthy[0]);
         Assert.assertEquals(1L, projection.currentHeader().getRevision());
 

@@ -42,6 +42,11 @@ public class HarvestableBlockMatcher implements ChainBlockMatcher {
 
     @Override
     public boolean matches(EntityPlayer player, ChainTarget target) {
+        return matchesDomain(player, target);
+    }
+
+    @Override
+    public boolean matchesDomain(EntityPlayer player, ChainTarget target) {
         ChainHarvestRules.HarvestEvaluation evaluation = harvestEvaluator.evaluate(player, target,
                 diagnostics != null && diagnostics.isTracking(target));
         evaluation.record(diagnostics, target);

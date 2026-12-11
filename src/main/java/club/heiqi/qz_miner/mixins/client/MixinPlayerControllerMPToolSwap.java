@@ -8,8 +8,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** 捕获客户端原版真正完成方块破坏的最早返回信号。 */
-@Mixin(value = PlayerControllerMP.class, remap = false)
+/** 捕获原版破坏返回信号；目标方法交由生产 refmap 映射，不能固定为开发 MCP 名。 */
+@Mixin(PlayerControllerMP.class)
 public abstract class MixinPlayerControllerMPToolSwap {
 
     /** 仅 true 返回值代表本地成功破坏；左键/C07 不作为冻结信号。 */

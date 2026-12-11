@@ -8,6 +8,8 @@ import java.util.Map;
 import java.util.function.Function;
 
 import club.heiqi.qz_miner.config.QzMinerConfigSchema;
+import club.heiqi.qz_miner.chain.state.TargetRulesStatus;
+import club.heiqi.qz_miner.objectrule.ObjectRuleSet;
 import club.heiqi.uilib.ui.config.ConfigKey;
 import club.heiqi.uilib.ui.config.ConfigNumberRange;
 import club.heiqi.uilib.ui.reactive.ReadableSignal;
@@ -48,6 +50,12 @@ public final class MinerSettingsPage implements ScenePage {
     private final Signal<Boolean> dirty;
     private final Signal<String> notice;
     private final Signal<String> miningToolStatus;
+    private final Signal<TargetRulesStatus> targetRulesStatus;
+    private final Signal<Boolean> targetRulesConfirmed;
+    private final Signal<ObjectRuleSet> serverObjectRules;
+    private final Signal<Boolean> connected;
+    private final Signal<Boolean> roundActive;
+    private final Signal<Boolean> roundBound;
     private final Signal<Boolean> confirm;
     final Signal<Integer> revision;
     final Signal<String> query;
@@ -60,7 +68,8 @@ public final class MinerSettingsPage implements ScenePage {
     private Runnable leave;
     ScenePageContext context;
     MinerSettingsAppearance appearance;
-    private MinerObjectGroupsEditor objects;
+    private final Map<ConfigKey<?>, MinerObjectRulesEditor> ruleEditors =
+            new LinkedHashMap<ConfigKey<?>, MinerObjectRulesEditor>();
     private MinerStringListEditor toolPool;
     private MinerStringListEditor toolPriority;
 
@@ -84,6 +93,12 @@ public final class MinerSettingsPage implements ScenePage {
         dirty = domain.signal(draft.dirty());
         notice = domain.signal("");
         miningToolStatus = domain.signal("");
+        targetRulesStatus = domain.signal(TargetRulesStatus.UNAVAILABLE);
+        targetRulesConfirmed = domain.signal(false);
+        serverObjectRules = domain.signal(ObjectRuleSet.EMPTY);
+        connected = domain.signal(false);
+        roundActive = domain.signal(false);
+        roundBound = domain.signal(false);
         confirm = domain.signal(false);
         revision = domain.signal(0);
         query = domain.signal("");
@@ -121,6 +136,16 @@ public final class MinerSettingsPage implements ScenePage {
 
     public void miningToolStatus(String status) {
         miningToolStatus.set(status);
+    }
+
+    public void targetRulesState(TargetRulesStatus status, boolean confirmed, ObjectRuleSet serverRules,
+            boolean connectionActive, boolean currentRound, boolean bound) {
+        targetRulesStatus.set(status);
+        targetRulesConfirmed.set(confirmed);
+        serverObjectRules.set(serverRules);
+        connected.set(connectionActive);
+        roundActive.set(currentRound);
+        roundBound.set(bound);
     }
 
     public void refreshServerFacts() {
@@ -164,7 +189,7 @@ public final class MinerSettingsPage implements ScenePage {
                         SceneIconButton.Symbol.SLIDERS, annotation("mining"), this::mining)
                 .section("preview", text("settings.qz_miner.preview"), text("settings.qz_miner.preview.help"),
                         SceneIconButton.Symbol.MONITOR, annotation("preview"), this::preview)
-                .section("objects", text("config.qz_miner.object_group.editor.title"), text("settings.qz_miner.objects.help"),
+                .section("objects", text("settings.qz_miner.rules.title"), text("settings.qz_miner.objects.help"),
                         SceneIconButton.Symbol.FOLDER, annotation("objects"), this::objects)
                 .section("server", text("settings.qz_miner.server"), text("settings.qz_miner.server.help"),
                         SceneIconButton.Symbol.ARCHIVE, annotation("server"), this::server)
@@ -249,14 +274,65 @@ public final class MinerSettingsPage implements ScenePage {
     }
 
     private SceneNode objects(ScenePageContext c) {
-        objects = new MinerObjectGroupsEditor(c, draft, this::changed, errors, enabled(), this::text, revision);
-        return decorate(QzMinerConfigSchema.OBJECT_GROUPS, objects.create());
+        SceneNode content = column();
+        content.add(appearance.label(this::rulesSaveStatus, 0.9f, true));
+        content.add(appearance.label(this::rulesConfirmationStatus, 0.9f, true));
+        content.add(appearance.label(() -> text(!roundActive.get() ? "settings.qz_miner.rules.round.next"
+                : roundBound.get() ? "settings.qz_miner.rules.round.frozen"
+                : "settings.qz_miner.rules.round.unknown").get(), 0.9f, true));
+        content.add(ruleSource(c, QzMinerConfigSchema.SERVER_OBJECT_RULES, true));
+        content.add(appearance.line());
+        content.add(ruleSource(c, QzMinerConfigSchema.PLAYER_OBJECT_RULES, false));
+        return content;
+    }
+
+    private SceneNode ruleSource(ScenePageContext c, ConfigKey<List<Map<String, Object>>> key, boolean server) {
+        boolean editable = draft.access().canEdit(key);
+        SceneNode source = appearance.group(label(key), () -> source(key) + " · " + hint(key).get());
+        ReadableSignal<Boolean> available = () -> editable || targetRulesConfirmed.get();
+        if (!editable) {
+            source.add(appearance.label(text("settings.qz_miner.rules.server.unknown"), 0.9f, true)
+                    .bind(NodeBinding.value(() -> !available.get(), SceneNode::visible)));
+        }
+        MinerObjectRulesEditor editor = new MinerObjectRulesEditor(c, key.name(), server, editable, () -> {
+            if (!editable) {
+                return targetRulesConfirmed.get() ? serverObjectRules.get().toConfig()
+                        : Collections.<Map<String, Object>>emptyList();
+            }
+            revision.get();
+            return objectRules(draft.value(key));
+        }, next -> update(key, next), errors, () -> enabled().get() && available.get(),
+                () -> enabled().get() && editable, this::text);
+        ruleEditors.put(key, editor);
+        source.add(editor.create().bind(NodeBinding.value(available, SceneNode::visible)));
+        return decorate(key, source);
+    }
+
+    private String rulesSaveStatus() {
+        revision.get();
+        boolean modified = draft.modified(QzMinerConfigSchema.SERVER_OBJECT_RULES)
+                || draft.modified(QzMinerConfigSchema.PLAYER_OBJECT_RULES);
+        return text(modified ? "settings.qz_miner.rules.save.dirty" : "settings.qz_miner.rules.save.saved").get();
+    }
+
+    private String rulesConfirmationStatus() {
+        if (!connected.get()) {
+            return text("settings.qz_miner.rules.status.local").get();
+        }
+        TargetRulesStatus status = targetRulesStatus.get();
+        String message = text("settings.qz_miner.rules.status." + status.name().toLowerCase(java.util.Locale.ROOT)).get();
+        if (status == TargetRulesStatus.PENDING || status == TargetRulesStatus.REJECTED) {
+            message += " · " + text(targetRulesConfirmed.get() ? "settings.qz_miner.rules.status.retained"
+                    : "settings.qz_miner.rules.status.no_policy").get();
+        }
+        return message;
     }
 
     private SceneNode server(ScenePageContext c) {
         SceneNode rules = group("rules");
         for (ConfigKey<?> key : QzMinerConfigSchema.SCHEMA.keys()) {
-            if (key.name().startsWith("general.") && !fields.containsKey(key)) {
+            if ((key.name().startsWith("general.") || key.name().startsWith("server."))
+                    && !objectRuleKey(key) && !fields.containsKey(key)) {
                 rules.add(field(key));
             }
         }
@@ -352,6 +428,9 @@ public final class MinerSettingsPage implements ScenePage {
     }
 
     private String source(ConfigKey<?> key) {
+        if (key == QzMinerConfigSchema.PLAYER_OBJECT_RULES) {
+            return text("settings.qz_miner.rules.player.source").get();
+        }
         String id = !MinerSettingsAccess.serverControlled(key) ? "local"
                 : draft.access() == MinerSettingsAccess.REMOTE ? "remote"
                 : draft.access() == MinerSettingsAccess.MENU ? "menu"
@@ -360,6 +439,10 @@ public final class MinerSettingsPage implements ScenePage {
     }
 
     ReadableSignal<String> label(ConfigKey<?> key) {
+        if (objectRuleKey(key)) {
+            return text(key == QzMinerConfigSchema.SERVER_OBJECT_RULES
+                    ? "settings.qz_miner.rules.server.title" : "settings.qz_miner.rules.player.title");
+        }
         String name = key.name().substring(key.name().indexOf('.') + 1);
         return () -> {
             String id = "config.qz_miner." + name + ".label";
@@ -369,6 +452,10 @@ public final class MinerSettingsPage implements ScenePage {
     }
 
     ReadableSignal<String> hint(ConfigKey<?> key) {
+        if (objectRuleKey(key)) {
+            return text(key == QzMinerConfigSchema.SERVER_OBJECT_RULES
+                    ? "settings.qz_miner.rules.server.help" : "settings.qz_miner.rules.player.help");
+        }
         String name = key.name().substring(key.name().indexOf('.') + 1);
         return () -> {
             String id = "settings.qz_miner.field." + name;
@@ -462,8 +549,8 @@ public final class MinerSettingsPage implements ScenePage {
         if (target == null) {
             return;
         }
-        if (target == QzMinerConfigSchema.OBJECT_GROUPS) {
-            objects.reveal(path);
+        if (ruleEditors.containsKey(target)) {
+            ruleEditors.get(target).reveal(path);
         } else if (target == QzMinerConfigSchema.MINING_TOOL_POOL_SELECTORS) {
             revealRow(toolPool, path, target.name());
         } else if (target == QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS && toolPriority != null) {
@@ -500,17 +587,21 @@ public final class MinerSettingsPage implements ScenePage {
     }
 
     private static String section(ConfigKey<?> key) {
-        if (key == QzMinerConfigSchema.OBJECT_GROUPS) {
+        if (objectRuleKey(key)) {
             return "objects";
         }
         if (key.name().startsWith("client.clientPreview") || key.name().startsWith("client.hud")) {
             return "preview";
         }
-        if (key.name().startsWith("general.") && key != QzMinerConfigSchema.CHAIN_RADIUS
+        if ((key.name().startsWith("general.") || key.name().startsWith("server.")) && key != QzMinerConfigSchema.CHAIN_RADIUS
                 && key != QzMinerConfigSchema.CHAIN_MAX_BLOCKS && key != QzMinerConfigSchema.CHAIN_LOGGING_SHELL_LAYERS) {
             return "server";
         }
         return "mining";
+    }
+
+    private static boolean objectRuleKey(ConfigKey<?> key) {
+        return key == QzMinerConfigSchema.SERVER_OBJECT_RULES || key == QzMinerConfigSchema.PLAYER_OBJECT_RULES;
     }
 
     private void save(Runnable after) {
@@ -582,5 +673,10 @@ public final class MinerSettingsPage implements ScenePage {
 
     @SuppressWarnings("unchecked") private static List<String> stringList(Object value) {
         return (List<String>) value;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> objectRules(Object value) {
+        return (List<Map<String, Object>>) value;
     }
 }

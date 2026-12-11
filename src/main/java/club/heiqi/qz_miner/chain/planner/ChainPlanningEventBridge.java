@@ -25,9 +25,9 @@ import club.heiqi.qz_miner.chain.selection.CuboidSelection;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
 import club.heiqi.qz_miner.chain.state.ChainRequest;
 import club.heiqi.qz_miner.chain.state.ChainSession;
-import club.heiqi.qz_miner.objectgroup.ObjectGroupRuleSet;
-import club.heiqi.qz_miner.objectgroup.ModeExtensionSnapshot;
-import club.heiqi.qz_miner.objectgroup.ObjectGroupMode;
+import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
+import club.heiqi.qz_miner.network.TargetRulesNetwork;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import club.heiqi.qz_miner.parallel.ParallelTaskResult;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
@@ -36,6 +36,7 @@ import club.heiqi.qz_miner.toolswap.server.MinecraftAutoToolSwapInventoryPort;
 import net.minecraft.block.Block;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.init.Blocks;
 
 /**
  * 在主线程接收 PlanStarted，冻结会话配置与采掘能力，登记上下文后启动只读规划 worker。
@@ -97,6 +98,12 @@ public class ChainPlanningEventBridge {
                     "shadow-state-missing"));
             return;
         }
+        if (!playerState.hasAcceptedTargetRules()) {
+            bus.publish(buildPlanCancelled(playerUUID, serverRoundId, planningGen,
+                    ChainTickSource.currentServerTick(), ChainTickSource.nowNanos(),
+                    "target-rules-not-accepted"));
+            return;
+        }
         final ChainMode mode = playerState.getSelectedMode();
         final ChainSubMode subMode = playerState.getSelectedSubMode();
         final CuboidBounds cuboidBounds;
@@ -124,14 +131,24 @@ public class ChainPlanningEventBridge {
         }
 
         final ChainTarget origin = new ChainTarget(event.getX(), event.getY(), event.getZ());
-        // 破坏与右键沿用事件窗口冻结的 block/meta/token，保留动作前身份；左键缺省种子由 resolver 解析。
+        // 所有动作沿用事件窗口冻结的 block/meta/token，不以动作后的世界方块替换种子。
         BlockSeedSnapshot seedSnapshot;
-        if (event.getSeedBlock() != null) {
+        if (cuboidBounds != null) {
+            // 框选控制点仅决定空间，不能作为采掘种子激活联动或否决整片选区。
+            seedSnapshot = new BlockSeedSnapshot(origin, Blocks.air, 0, TileIdentityToken.absent());
+        } else if (event.getSeedBlock() == null || event.getSeedMeta() < 0) {
+            seedSnapshot = null;
+        } else if (subMode == ChainSubMode.SPECIAL_GT_CABLE_REPLACE) {
+            // 线缆工厂仍需在主线程提取当前 TE 的能力；身份漂移时不能换成新的种子。
+            BlockSeedSnapshot current = new WorldBlockSeedResolver().resolve(player, origin);
+            boolean sameSeed = current != null && current.getSampleBlock() == event.getSeedBlock()
+                    && current.getSampleMeta() == event.getSeedMeta()
+                    && current.getSampleTileIdentity().equals(event.getSeedTileIdentity());
+            seedSnapshot = sameSeed ? new BlockSeedSnapshot(origin, event.getSeedBlock(), event.getSeedMeta(),
+                    event.getSeedTileIdentity(), current.getSampleTileEntity()) : null;
+        } else {
             seedSnapshot = new BlockSeedSnapshot(
                     origin, event.getSeedBlock(), event.getSeedMeta(), event.getSeedTileIdentity());
-        } else {
-            BlockSeedResolver seedResolver = new WorldBlockSeedResolver();
-            seedSnapshot = seedResolver.resolve(player, origin);
         }
         if (seedSnapshot == null) {
             bus.publish(buildPlanCancelled(playerUUID, serverRoundId, planningGen,
@@ -145,10 +162,16 @@ public class ChainPlanningEventBridge {
             return;
         }
 
-        ObjectGroupRuleSet rules = playerState.getObjectGroupRules();
-        String registry = ObjectGroupBlockPredicate.registryName(seedSnapshot.getSampleBlock());
-        ModeExtensionSnapshot modeExtension = rules == null ? ModeExtensionSnapshot.EMPTY
-                : rules.resolve(ObjectGroupMode.maskFor(subMode), registry, seedSnapshot.getSampleMeta());
+        String registry = cuboidBounds == null
+                ? TargetPolicyBlockPredicate.registryName(seedSnapshot.getSampleBlock()) : null;
+        final TargetPolicySnapshot targetPolicy = playerState.getTargetPolicy().forSeed(
+                subMode, registry, seedSnapshot.getSampleMeta());
+        if (cuboidBounds == null && targetPolicy.isExcluded(registry, seedSnapshot.getSampleMeta())) {
+            bus.publish(buildPlanCancelled(playerUUID, serverRoundId, planningGen,
+                    ChainTickSource.currentServerTick(), ChainTickSource.nowNanos(),
+                    "target-rule-seed-excluded"));
+            return;
+        }
 
         // 冻结本轮配置，供 runtime 工厂装配 traverser/matcher 及执行桥解析执行器。
         final int requestedRadius = playerState.getRequestedChainRadius();
@@ -156,7 +179,7 @@ public class ChainPlanningEventBridge {
         final ChainSession shadowSession = new ChainSession(new ChainRequest(
                 playerUUID, mode, subMode, origin,
                 event.getSideHit(), event.getHitX(), event.getHitY(), event.getHitZ(),
-                requestedRadius, requestedMaxBlocks, modeExtension,
+                requestedRadius, requestedMaxBlocks, targetPolicy,
                 seedSnapshot.getSampleBlock(), seedSnapshot.getSampleMeta(),
                 seedSnapshot.getSampleTileIdentity(), cuboidBounds, event.getMiningTools()));
         final ChainPlanningRuntimeFactory.PlanningDiagnostics diagnostics =
@@ -201,6 +224,10 @@ public class ChainPlanningEventBridge {
             // 登记失败即结束，保留当前上下文的所有权。
             return;
         }
+
+        // 轮次绑定与执行读取同一请求快照，不把后续接受的策略套入在途请求。
+        TargetRulesNetwork.sendRoundBinding(player, planningGen, serverRoundId,
+                shadowSession.getRequest(), player.worldObj.provider.dimensionId);
 
         // 注册协作式规划 worker。
         try {

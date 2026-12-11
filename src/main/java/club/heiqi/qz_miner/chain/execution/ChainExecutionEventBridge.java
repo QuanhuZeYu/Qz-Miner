@@ -26,6 +26,7 @@ import club.heiqi.qz_miner.chain.mode.ChainModeDefinition;
 import club.heiqi.qz_miner.chain.mode.ChainModeRegistry;
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
+import club.heiqi.qz_miner.chain.planner.TargetPolicyBlockPredicate;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
@@ -378,6 +379,11 @@ public class ChainExecutionEventBridge {
                 new OrdinaryTargetGate() {
                     @Override
                     public PrepareResult prepareTarget(ChainTarget target) {
+                        // 排除先于工具账本准备，禁挖目标不能触发借用、切槽或工具能力探测。
+                        if (!TargetPolicyBlockPredicate.allowsTarget(ordinarySession.getTargetPolicy(),
+                                ordinaryPlayer.worldObj, target)) {
+                            return PrepareResult.SKIP_TARGET;
+                        }
                         return localToolSwap == null ? PrepareResult.STOP
                                 : batchToken == null ? PrepareResult.STOP
                                 : localToolSwap.prepareTarget(batchToken, target, ordinaryTick);
@@ -413,7 +419,8 @@ public class ChainExecutionEventBridge {
             ChainActionExecutor actionExecutor, ChainExecutionContext context, TickTimeBudget timeBudget,
             BooleanSupplier targetBudget) {
         OrdinaryTickResult tickResult = consumeOrdinaryTargets(context, targetBudget,
-                target -> PrepareResult.PROCEED,
+                target -> TargetPolicyBlockPredicate.allowsTarget(session.getTargetPolicy(), player.worldObj, target)
+                        ? PrepareResult.PROCEED : PrepareResult.SKIP_TARGET,
                 new OrdinaryTargetExecutor() {
                     @Override
                     public boolean canExecute(ChainTarget target) {
@@ -898,6 +905,13 @@ public class ChainExecutionEventBridge {
      * @return null 表示放行；非 null 为失败原因（聊天提示用）
      */
     private String precheckCableReplacement(EntityPlayerMP player, ChainSession session, ChainExecutionContext context) {
+        // 保留完整规划链路；任一当前目标命中冻结排除，整批在库存或世界写入前拒绝。
+        for (ChainTarget target : context.getTargets()) {
+            if (!TargetPolicyBlockPredicate.allowsTarget(session.getTargetPolicy(), player.worldObj, target)) {
+                return "线缆链路包含排除或不可用目标，已整批取消替换";
+            }
+        }
+
         // 执行前复核当前主手线缆。
         ItemStack mainHand = player.inventory.getCurrentItem();
         if (!CompatAdapters.cable().isCableStack(mainHand)) {

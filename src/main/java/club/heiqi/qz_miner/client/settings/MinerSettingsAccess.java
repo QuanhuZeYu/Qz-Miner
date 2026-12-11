@@ -8,7 +8,8 @@ public enum MinerSettingsAccess {
     MENU, INTEGRATED_ADMIN, INTEGRATED_READ_ONLY, REMOTE;
 
     public static boolean serverControlled(ConfigKey<?> key) {
-        return key.name().startsWith("general.") || key == QzMinerConfigSchema.AUTO_TOOL_SWAP_ENABLED
+        return key.name().startsWith("general.") || key.name().startsWith("server.")
+                || key == QzMinerConfigSchema.AUTO_TOOL_SWAP_ENABLED
                 || key == QzMinerConfigSchema.AUTO_TOOL_PRIORITY_SELECTORS;
     }
 

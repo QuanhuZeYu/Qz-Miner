@@ -9,6 +9,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
 import club.heiqi.qz_miner.compat.adapter.CompatAdapters;
 import club.heiqi.qz_miner.compat.adapter.TileIdentityToken;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.tileentity.TileEntity;
@@ -56,11 +57,22 @@ public class ChainPlanner {
         }
 
         final ChainPlayerState playerState = MyMod.chainStateService.getOrCreatePlayerState(player.getUniqueID());
-        if (!playerState.isChainKeyPressed() || playerState.isExecuting()) {
+        if (!playerState.isChainKeyPressed() || playerState.isExecuting()
+                || !playerState.hasAcceptedTargetRules()) {
             return;
         }
         if (ChainSubModeRegistry.getTrigger(playerState.getSelectedSubMode()) != ChainSubModeTrigger.BREAK_BLOCK) {
             return;
+        }
+
+        if (playerState.getSelectedSubMode() != ChainSubMode.AREA_CUBOID_CLEAR) {
+            TargetPolicySnapshot targetPolicy = playerState.getTargetPolicy().forSeed(
+                    playerState.getSelectedSubMode(), TargetPolicyBlockPredicate.registryName(event.block),
+                    event.blockMetadata);
+            if (targetPolicy.isExcluded(TargetPolicyBlockPredicate.registryName(event.block), event.blockMetadata)) {
+                // 只停止自动任务；原版单块破坏与原版掉落继续，不能先 arm 掉落捕获。
+                return;
+            }
         }
 
         // 主线程发布动作观测；输入代际填零，由状态机按当前阶段处理。
