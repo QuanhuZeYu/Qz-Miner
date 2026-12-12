@@ -1,8 +1,9 @@
 def workspaceRoot = rootProject.projectDir.parentFile?.name == "projects" ?
     rootProject.projectDir.parentFile.parentFile : null
 def repositorySetting = { propertyName, environmentName, defaultPaths ->
-    def configured = providers.gradleProperty(propertyName)
-        .orElse(providers.environmentVariable(environmentName)).orNull
+    // 工作站在初始化阶段合入联调仓，优先级与显式 -P 一致，高于本地附加脚本的默认目录。
+    def configured = gradle.startParameter.projectProperties[propertyName]
+        ?: providers.gradleProperty(propertyName).orElse(providers.environmentVariable(environmentName)).orNull
         ?: project.findProperty(propertyName)?.toString()
     if (configured != null && !configured.trim().isEmpty()) {
         return configured

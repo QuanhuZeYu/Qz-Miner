@@ -1,13 +1,13 @@
 // 运行下界与本次正式消费的宿主坐标一致，避免新API仍接受缺少能力的旧宿主。
-val uilibRuntimeVersion = providers.gradleProperty("uilibVersion")
+val uilibRuntimeVersion = project.property("uilibVersion").toString()
 val generatedUilibDependencyDir = layout.buildDirectory.dir("generated/sources/uilibDependency/java")
 val generateUilibDependency = tasks.register("generateUilibDependency") {
-    val selectedVersion = uilibRuntimeVersion
+    val hostVersion = uilibRuntimeVersion
     val outputDirectory = generatedUilibDependencyDir
-    inputs.property("uilibVersion", selectedVersion)
+    inputs.property("uilibVersion", hostVersion)
     outputs.dir(outputDirectory)
     doLast {
-        val version = selectedVersion.get()
+        val version = hostVersion
         require(version.matches(Regex("[0-9A-Za-z.+_-]+"))) { "非法UILib宿主版本：$version" }
         val major = version.substringBefore('.').toInt()
         val dependency = "required-after:qz_uilib@[$version,${major + 1}.0.0);"

@@ -33,9 +33,10 @@
  *
  * For more details, see https://docs.gradle.org/8.0.1/userguide/java_library_plugin.html#sec:java_library_configurations_graph
  */
-def uilibVersion = providers.gradleProperty("uilibVersion").get()
-def uilibCoreVersion = providers.gradleProperty("uilibCoreVersion").orElse(uilibVersion).get()
-def uilibPlatformVersion = providers.gradleProperty("uilibPlatformVersion").orElse(uilibVersion).get()
+// 与运行约束和安装清单同读项目属性，包含 IDE 联调选择与显式 -P 覆盖。
+def uilibVersion = project.property("uilibVersion")
+def uilibCoreVersion = project.findProperty("uilibCoreVersion") ?: uilibVersion
+def uilibPlatformVersion = project.findProperty("uilibPlatformVersion") ?: uilibVersion
 def requiresUilibWorkspace = uilibVersion.contains("-miner-ui")
 def hasUilibRepository = project.hasProperty("uilibRepository")
 // 首次 IDE 配置可完成；真正解析未发布制品时再要求明确的仓库。

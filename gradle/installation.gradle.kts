@@ -9,9 +9,9 @@ import java.security.MessageDigest
 val minerRelease = extensions.extraProperties.get("publishableObfJar") as TaskProvider<out Jar>
 val minerArchive = minerRelease.flatMap { it.archiveFile }
 val minerVersion = project.version.toString()
-val hostVersion = providers.gradleProperty("uilibVersion").get()
-val coreVersion = providers.gradleProperty("uilibCoreVersion").orElse(hostVersion).get()
-val platformVersion = providers.gradleProperty("uilibPlatformVersion").orElse(hostVersion).get()
+val hostVersion = project.property("uilibVersion").toString()
+val coreVersion = findProperty("uilibCoreVersion")?.toString() ?: hostVersion
+val platformVersion = findProperty("uilibPlatformVersion")?.toString() ?: hostVersion
 val expectedVersions = mapOf(
     "core" to coreVersion,
     "gl-renderer" to platformVersion,
