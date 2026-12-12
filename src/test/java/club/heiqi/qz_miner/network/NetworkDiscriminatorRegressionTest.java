@@ -9,7 +9,7 @@ import java.util.Set;
 import org.junit.Assert;
 import org.junit.Test;
 
-/** 已发布的 wire 编号保持原值；允许新增编号，所有编号必须唯一。 */
+/** 当前业务通道的 wire 编号保持原值；退役编号保留空洞，所有编号必须唯一。 */
 public class NetworkDiscriminatorRegressionTest {
 
     @Test
@@ -19,12 +19,12 @@ public class NetworkDiscriminatorRegressionTest {
         Assert.assertEquals(Integer.valueOf(1), constants.get("DISCRIMINATOR_CHAIN_MODE_SWITCH"));
         Assert.assertEquals(Integer.valueOf(2), constants.get("DISCRIMINATOR_CHAIN_SUB_MODE_SWITCH"));
         Assert.assertEquals(Integer.valueOf(3), constants.get("DISCRIMINATOR_CHAIN_CONFIG_REQUEST"));
-        Assert.assertEquals(Integer.valueOf(4), constants.get("DISCRIMINATOR_OBJECT_GROUP_CONFIG_REQUEST"));
+        Assert.assertFalse("旧对象组请求编号已退役，不得复用", constants.containsValue(Integer.valueOf(4)));
         Assert.assertEquals(Integer.valueOf(5), constants.get("DISCRIMINATOR_LOOTGAMES_PREVIEW_REQUEST"));
         Assert.assertEquals(Integer.valueOf(6), constants.get("DISCRIMINATOR_LOOTGAMES_PREVIEW_RESPONSE"));
         Assert.assertEquals(Integer.valueOf(7), constants.get("DISCRIMINATOR_CHAIN_PHASE_SNAPSHOT"));
         Assert.assertEquals(Integer.valueOf(8), constants.get("DISCRIMINATOR_CHAIN_CONFIG_SYNC"));
-        Assert.assertEquals(Integer.valueOf(9), constants.get("DISCRIMINATOR_OBJECT_GROUP_CONFIG_SYNC"));
+        Assert.assertFalse("旧对象组同步编号已退役，不得复用", constants.containsValue(Integer.valueOf(9)));
         Assert.assertEquals(Integer.valueOf(10), constants.get("DISCRIMINATOR_AUTO_TOOL_ROUND_START"));
         Assert.assertEquals(Integer.valueOf(11), constants.get("DISCRIMINATOR_AUTO_TOOL_INTENT"));
         Assert.assertEquals(Integer.valueOf(12), constants.get("DISCRIMINATOR_AUTO_TOOL_ROUND_RESULT"));
@@ -32,6 +32,10 @@ public class NetworkDiscriminatorRegressionTest {
         Assert.assertEquals(Integer.valueOf(14), constants.get("DISCRIMINATOR_AUTO_TOOL_ROUND_PHASE"));
         Assert.assertEquals(Integer.valueOf(15), constants.get("DISCRIMINATOR_CUBOID_SELECTION_REQUEST"));
         Assert.assertEquals(Integer.valueOf(16), constants.get("DISCRIMINATOR_CUBOID_SELECTION_SYNC"));
+        Assert.assertEquals(Integer.valueOf(17), constants.get("DISCRIMINATOR_TARGET_RULES_REQUEST"));
+        Assert.assertEquals(Integer.valueOf(18), constants.get("DISCRIMINATOR_TARGET_RULES_SYNC"));
+        Assert.assertEquals(Integer.valueOf(19), constants.get("DISCRIMINATOR_TARGET_POLICY_ROUND_BINDING"));
+        Assert.assertEquals(Integer.valueOf(20), constants.get("DISCRIMINATOR_TARGET_POLICY_RESYNC"));
         Set<Integer> ids = new HashSet<Integer>();
         for (Map.Entry<String, Integer> entry : constants.entrySet()) {
             Assert.assertTrue(entry.getKey() + " 的 wire 编号重复：" + entry.getValue(),

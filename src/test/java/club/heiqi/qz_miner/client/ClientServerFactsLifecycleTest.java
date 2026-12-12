@@ -37,24 +37,39 @@ public class ClientServerFactsLifecycleTest {
     }
     @Test public void confirmedValuesSurviveSameHandlerWorldCleanupButNotDisconnectOrTakeover() throws Exception {
         ClientConnectionListener listener = new ClientConnectionListener(Runnable::run);
-        Object firstHandler = new Object(), firstWorld = new Object();
-        listener.handleConnected(firstHandler); listener.handleWorldLoad(firstWorld, true);
-        publishValidPacket(37, 777);
-        assertFactsAndNewHud(37, 777);
-        // active 世界直接替换与先 unload 再 load 两种维度转移均经实际资源清理。
-        Object secondWorld = new Object(); listener.handleWorldLoad(secondWorld, true);
-        assertFactsAndNewHud(37, 777);
-        listener.handleWorldUnload(secondWorld, true); listener.handleWorldLoad(new Object(), true);
-        assertFactsAndNewHud(37, 777);
-        listener.handleDisconnected(firstHandler);
-        Assert.assertFalse(ClientServerConfigFacts.confirmed());
-        Assert.assertEquals("", ClientServerConfigFacts.value(QzMinerConfigSchema.CHAIN_RADIUS));
-        Object secondHandler = new Object(); listener.handleConnected(secondHandler); listener.handleWorldLoad(new Object(), true);
-        Assert.assertFalse("连接初始化的本机 fallback 不是远端确认", ClientServerConfigFacts.confirmed());
-        publishValidPacket(43, 888); assertFactsAndNewHud(43, 888);
-        listener.handleConnected(new Object());
-        Assert.assertFalse(ClientServerConfigFacts.confirmed());
-        Assert.assertEquals("", ClientServerConfigFacts.value(QzMinerConfigSchema.CHAIN_MAX_BLOCKS));
+        Runnable previousReplayHook = listener.replayHookForTests;
+        try {
+            // 本用例直接验证配置发布 gate，未发布 endpoint-ready；网络重放不应发生。
+            listener.replayHookForTests = () -> {
+                Assert.fail("未收到 endpoint-ready 时不得重放连接镜像");
+            };
+            Object firstHandler = new Object(), firstWorld = new Object();
+            listener.handleConnected(firstHandler);
+            listener.handleWorldLoad(firstWorld, true);
+            publishValidPacket(37, 777);
+            assertFactsAndNewHud(37, 777);
+            // active 世界直接替换与先 unload 再 load 两种维度转移均经实际资源清理。
+            Object secondWorld = new Object();
+            listener.handleWorldLoad(secondWorld, true);
+            assertFactsAndNewHud(37, 777);
+            listener.handleWorldUnload(secondWorld, true);
+            listener.handleWorldLoad(new Object(), true);
+            assertFactsAndNewHud(37, 777);
+            listener.handleDisconnected(firstHandler);
+            Assert.assertFalse(ClientServerConfigFacts.confirmed());
+            Assert.assertEquals("", ClientServerConfigFacts.value(QzMinerConfigSchema.CHAIN_RADIUS));
+            Object secondHandler = new Object();
+            listener.handleConnected(secondHandler);
+            listener.handleWorldLoad(new Object(), true);
+            Assert.assertFalse("连接初始化的本机 fallback 不是远端确认", ClientServerConfigFacts.confirmed());
+            publishValidPacket(43, 888);
+            assertFactsAndNewHud(43, 888);
+            listener.handleConnected(new Object());
+            Assert.assertFalse(ClientServerConfigFacts.confirmed());
+            Assert.assertEquals("", ClientServerConfigFacts.value(QzMinerConfigSchema.CHAIN_MAX_BLOCKS));
+        } finally {
+            listener.replayHookForTests = previousReplayHook;
+        }
     }
     private void publishValidPacket(int radius, int blocks) throws Exception {
         PacketChainConfigSync outgoing = new PacketChainConfigSync(radius, blocks, 0);
