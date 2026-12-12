@@ -29,3 +29,4 @@ jobs:
         uses: ./.github/actions/verify
         with:
           uilib-repository: ${{ vars.UILIB_REPOSITORY }}
+          prepare-baseline: 'true'

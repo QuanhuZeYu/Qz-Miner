@@ -4,7 +4,12 @@ description: 读取 Gradle 实际版本，预检正式发布并验证构建产�
 inputs:
   uilib-repository:
     description: 包含属性声明的 UILib 未发布制品的 Maven URI
-    required: true
+    required: false
+    default: ''
+  prepare-baseline:
+    description: 普通 CI 按锁定 Git 提交准备 UILib Maven 仓
+    required: false
+    default: 'false'
   release-tag:
     description: 正式发布目标 tag；提供时先执行 verifyReleaseVersion
     required: false
@@ -18,17 +23,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: 配置明确的上游仓库
-      shell: bash
-      env:
-        UILIB_REPOSITORY: ${{ inputs.uilib-repository }}
-      run: |
-        set -euo pipefail
-        if [[ -z "${UILIB_REPOSITORY}" ]]; then
-          echo "当前 UILib 版本尚未发布；请为 verify 提供 uilib-repository，工作流使用仓库变量 UILIB_REPOSITORY。" >&2
-          exit 1
-        fi
-        printf 'UILIB_REPOSITORY=%s\n' "${UILIB_REPOSITORY}" >> "${GITHUB_ENV}"
 
     - name: Determine JDK versions
       id: list-jdk-versions
@@ -39,6 +33,7 @@ runs:
           echo 8
           echo 17
           echo 21
+          echo 25
           if [[ -f gradle/gradle-daemon-jvm.properties ]]; then
             yq -pprops -oprops '.toolchainVersion' gradle/gradle-daemon-jvm.properties
           fi
@@ -58,6 +53,31 @@ runs:
         build-scan-terms-of-use-url: "https://gradle.com/terms-of-service"
         build-scan-terms-of-use-agree: "yes"
         validate-wrappers: true
+
+    - uses: actions/setup-node@v4
+      if: inputs.prepare-baseline == 'true' && inputs.uilib-repository == '' && inputs.release-tag == ''
+      with:
+        node-version: 22
+
+    - name: 配置明确的上游仓库
+      shell: bash
+      env:
+        UILIB_REPOSITORY: ${{ inputs.uilib-repository }}
+        PREPARE_BASELINE: ${{ inputs.prepare-baseline }}
+        RELEASE_TAG: ${{ inputs.release-tag }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$UILIB_REPOSITORY" && "$PREPARE_BASELINE" == "true" && -z "$RELEASE_TAG" ]]; then
+          OUTPUT="$(node tools/uilib-baseline.mjs --repository build/ci/baseline-maven)"
+          printf '%s\n' "$OUTPUT"
+          grep -q '^QZ_BASELINE_REPOSITORY=' <<< "$OUTPUT"
+          UILIB_REPOSITORY="$(printf '%s\n' "$OUTPUT" | sed -n 's/^QZ_BASELINE_REPOSITORY=//p' | tr -d '\r')"
+        fi
+        if [[ -z "$UILIB_REPOSITORY" ]]; then
+          echo "请为 verify 提供 uilib-repository；普通分支的 Git 开发坐标可使用 prepare-baseline。" >&2
+          exit 1
+        fi
+        printf 'UILIB_REPOSITORY=%s\n' "$UILIB_REPOSITORY" >> "$GITHUB_ENV"
 
     - name: Grant execute permission for gradlew
       shell: bash
