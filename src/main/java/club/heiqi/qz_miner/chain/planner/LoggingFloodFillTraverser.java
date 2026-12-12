@@ -47,9 +47,14 @@ public class LoggingFloodFillTraverser implements BudgetedChainTraverser {
             x = -layers;
             y = -layers;
             z = -layers;
-            prefetchX = -layers;
-            prefetchY = -layers;
-            prefetchZ = -layers;
+            alignPrefetch();
+        }
+
+        @Override
+        protected void alignPrefetch() {
+            prefetchX = x;
+            prefetchY = y;
+            prefetchZ = z;
         }
 
         @Override

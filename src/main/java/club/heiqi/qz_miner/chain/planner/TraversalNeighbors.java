@@ -36,47 +36,31 @@ abstract class TraversalNeighbors {
             if (stopped != TraversalStepResult.CONTINUE) {
                 return stopped;
             }
+            // 已知排除的坐标无需声明世界事实，先提交 skip 游标，避免预取独占短窗口。
+            boolean pending = candidate.isPending();
+            ChainTarget next = pending ? null : currentNeighbor();
+            if (!pending && (next == null || isExcluded(context, next))) {
+                consumeNeighbor();
+                context.recordDurableProgress();
+                continue;
+            }
             if (prefetchedNeighbors <= RuleReadContext.LOOKAHEAD_TARGETS / 2) {
                 prefetchedNeighbors += prefetchNext(context, control,
                         RuleReadContext.LOOKAHEAD_TARGETS - prefetchedNeighbors);
             }
-            stopped = TraversalBudget.observe(control);
-            if (stopped != TraversalStepResult.CONTINUE) {
-                return stopped;
-            }
-            TraversalStepResult result = candidate.isPending()
-                    ? commitPending(context, control) : discover(context, control);
+            // 读取和过滤各有自己的预算门；已读候选恢复时只执行过滤。
+            TraversalStepResult result = pending
+                    ? candidate.filter(context, control, context.getNextFrontier())
+                    : candidate.read(context, control, next);
             if (result != TraversalStepResult.CONTINUE) {
                 return result;
+            }
+            if (!candidate.isPending()) {
+                consumeNeighbor();
             }
         }
         clear();
         return TraversalStepResult.CONTINUE;
-    }
-
-    private TraversalStepResult commitPending(ChainSearchContext context, ParallelTickControl control) {
-        TraversalStepResult result = candidate.filter(context, control, context.getNextFrontier());
-        if (result == TraversalStepResult.CONTINUE) {
-            consumeNeighbor();
-        }
-        return result;
-    }
-
-    private TraversalStepResult discover(ChainSearchContext context, ParallelTickControl control) {
-        ChainTarget next = currentNeighbor();
-        if (next == null || isExcluded(context, next)) {
-            if (control.shouldYield()) {
-                return PlanningCandidateGate.yieldOrTerminate(control);
-            }
-            consumeNeighbor();
-            context.recordDurableProgress();
-            return TraversalStepResult.CONTINUE;
-        }
-        TraversalStepResult result = candidate.read(context, control, next);
-        if (result == TraversalStepResult.CONTINUE && !candidate.isPending()) {
-            consumeNeighbor();
-        }
-        return result;
     }
 
     protected TraversalStepResult prepare(ChainSearchContext context, ParallelTickControl control) {
@@ -87,8 +71,13 @@ abstract class TraversalNeighbors {
         advanceCursor();
         if (prefetchedNeighbors > 0) {
             prefetchedNeighbors--;
+        } else {
+            // 未预取就跳过时，下一批预取从新的业务位置起步。
+            alignPrefetch();
         }
     }
+
+    protected abstract void alignPrefetch();
 
     /** 声明游标独立于业务游标；返回本次前移的邻接槽数，而非已捕获事实数。 */
     protected abstract int prefetchNext(ChainSearchContext context, ParallelTickControl control, int limit);

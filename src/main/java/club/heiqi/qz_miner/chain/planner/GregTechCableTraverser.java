@@ -203,8 +203,13 @@ public class GregTechCableTraverser implements BudgetedChainTraverser {
         @Override
         protected void resetCursor() {
             index = 0;
-            prefetchIndex = 0;
+            alignPrefetch();
             neighborDirections = center == null ? Collections.emptyList() : null;
+        }
+
+        @Override
+        protected void alignPrefetch() {
+            prefetchIndex = index;
         }
 
         @Override

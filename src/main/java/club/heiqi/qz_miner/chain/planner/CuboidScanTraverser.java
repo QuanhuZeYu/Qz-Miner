@@ -54,10 +54,7 @@ public final class CuboidScanTraverser implements BudgetedChainTraverser {
             if (control.shouldYield()) return TraversalStepResult.YIELDED;
 
             prefetch(context, control);
-            TraversalStepResult stopped = TraversalBudget.observe(control);
-            if (stopped != TraversalStepResult.CONTINUE) {
-                return stopped;
-            }
+            // 各候选阶段自行观察 deadline，避免恢复时在同一阶段门前重复耗尽短窗口。
             if (currentTarget == null) {
                 currentTarget = new ChainTarget(x, y, z);
             }

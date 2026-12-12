@@ -21,7 +21,9 @@ public final class LiquidSourceBlockMatcher implements ChainBlockMatcher {
      * @param seedMetadata 冻结完整 metadata
      */
     public LiquidSourceBlockMatcher(Block seedBlock, int seedMetadata) {
-        this(ChainLiquidRules.fluidIdentity(seedBlock), ChainLiquidRules.isSeedSource(seedBlock, seedMetadata), null);
+        seedFluidIdentity = ChainLiquidRules.fluidIdentity(seedBlock);
+        seedSource = ChainLiquidRules.isSeedSource(seedBlock, seedMetadata, seedFluidIdentity);
+        reads = null;
     }
 
     private LiquidSourceBlockMatcher(String seedFluidIdentity, boolean seedSource, RuleReadContext reads) {

@@ -130,7 +130,12 @@ public final class ChainSearchAlgorithm {
         @Override
         protected void resetCursor() {
             index = 0;
-            prefetchIndex = 0;
+            alignPrefetch();
+        }
+
+        @Override
+        protected void alignPrefetch() {
+            prefetchIndex = index;
         }
         @Override protected boolean hasNext() { return center != null && index < OFFSETS.size(); }
         @Override protected void advanceCursor() { index++; }
