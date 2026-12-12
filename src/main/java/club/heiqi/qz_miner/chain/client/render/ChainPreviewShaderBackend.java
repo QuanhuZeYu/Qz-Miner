@@ -312,12 +312,20 @@ public final class ChainPreviewShaderBackend implements ChainPreviewRenderBacken
 
     @Override
     public void draw(ChainPreviewDrawPlan plan) {
+        if (plan == null || compatibilityPage == null || compatibilityPage.indexCount <= 0
+                || plan.getVisibleIndexCount() <= 0) {
+            return;
+        }
         beginFrame();
         drawPage(compatibilityPage, plan);
     }
 
     @Override
     public void beginFrame() {
+        if (!initialized || unavailable || program.isUnavailable()) {
+            // 未就绪或已降级的后端没有相机工作，不能触发游戏全局渲染状态初始化。
+            return;
+        }
         beginFrame(RenderManager.renderPosX, RenderManager.renderPosY, RenderManager.renderPosZ);
         frameCameraWarp = vanillaCameraWarpActive();
         frameDirectionSlack = translationDirectionSlack();

@@ -353,6 +353,22 @@ public class WorldOverlayBackendTest {
             return true;
         }
 
+        // 覆盖层只管理整网格与帧围栏，分页交接属于预览场景。
+        @Override
+        public PageResource preparePage(ChainPreviewMesh mesh, PageResource previous, boolean topologyChanged) {
+            throw new AssertionError("覆盖层不应准备预览场景页");
+        }
+
+        @Override
+        public void drawPage(PageResource page, ChainPreviewDrawPlan plan) {
+            throw new AssertionError("覆盖层不应绘制预览场景页");
+        }
+
+        @Override
+        public void releasePage(PageResource page) {
+            throw new AssertionError("覆盖层不应释放预览场景页");
+        }
+
         @Override
         public void uploadTopology(ChainPreviewMesh mesh) {
             uploadTopologyCalls++;

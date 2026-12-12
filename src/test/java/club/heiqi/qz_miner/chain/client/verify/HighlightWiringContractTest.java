@@ -55,7 +55,7 @@ public class HighlightWiringContractTest {
             // 激活但瞄准其它方块 -> 不抑制；瞄准 origin -> 抑制
             int generation = state.begin(new ChainTarget(5, 64, -3));
             Assert.assertTrue(state.addPreviewTarget(generation, new ChainTarget(5, 64, -3)));
-            harness.runUntilPublication(8);
+            harness.runUntilSceneUpdate(8);
             Assert.assertFalse("瞄准非 origin 不得抑制", suppress(renderer, 6, 64, -3));
             Assert.assertFalse("瞄准非 origin（Y 轴差 1）不得抑制", suppress(renderer, 5, 65, -3));
             Assert.assertFalse("瞄准非 origin（Z 轴差 1）不得抑制", suppress(renderer, 5, 64, -2));
@@ -63,7 +63,7 @@ public class HighlightWiringContractTest {
 
             // 预览结束 -> 恢复不抑制
             state.clear();
-            harness.runUntilPublication(8);
+            harness.runUntilSceneUpdate(8);
             Assert.assertFalse("预览结束后不得抑制", suppress(renderer, 5, 64, -3));
 
             // 开关关闭 -> 即使激活且命中 origin 也不抑制
@@ -71,7 +71,7 @@ public class HighlightWiringContractTest {
             harness.setVisualSettings(ChainPreviewVisualSettings.fromConfig());
             int next = state.begin(new ChainTarget(5, 64, -3));
             state.addPreviewTarget(next, new ChainTarget(5, 64, -3));
-            harness.runUntilPublication(8);
+            harness.runUntilSceneUpdate(8);
             Assert.assertFalse("开关关闭档必须短路不抑制", suppress(renderer, 5, 64, -3));
         } finally {
             Config.clientPreviewSuppressVanillaHighlight = savedFlag;

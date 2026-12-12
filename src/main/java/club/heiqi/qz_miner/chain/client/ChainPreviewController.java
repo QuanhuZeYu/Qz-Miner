@@ -429,8 +429,6 @@ public class ChainPreviewController {
             int previewRadius,
             int previewMaxTargets,
             int generation) {
-        MyMod.ensureParallelTickExecutor();
-        remotePreviewGeneration = generation;
         specialPreviewRequestId++;
         int requestId = specialPreviewRequestId;
         if (!ChainSubModeRegistry.requestRemotePreview(
@@ -438,6 +436,9 @@ public class ChainPreviewController {
             cancelRemotePreview(generation, ChainPreviewState.CancelReason.REMOTE_UNAVAILABLE);
             return;
         }
+        // 提供方接纳后才为回包导入准备调度器，拒绝不创建在途状态。
+        MyMod.ensureParallelTickExecutor();
+        remotePreviewGeneration = generation;
         remotePreviewMaxTargets = previewMaxTargets;
         remotePreviewRequest.begin(requestId, System.nanoTime(), remotePreviewTimeoutMillis());
         MyMod.LOG.debug(
@@ -626,10 +627,7 @@ public class ChainPreviewController {
         if (session != currentPreviewSession || !session.matches(minecraft.theWorld, minecraft.thePlayer)) {
             return false;
         }
-        return session.origin.equals(currentTarget)
-            && session.concreteFace == previewConcreteFace
-            && session.mode == previewMode
-            && session.subMode == previewSubMode;
+        return session.matchesTarget(currentTarget, previewConcreteFace, previewMode, previewSubMode);
     }
 
     /** 服务端活动阶段始终锁定，不因缺少本地场景而改用当前 ACK 建立预览。 */

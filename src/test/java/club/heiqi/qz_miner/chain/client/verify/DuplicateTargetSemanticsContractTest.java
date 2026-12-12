@@ -13,16 +13,16 @@ import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.VisualParameters
 import club.heiqi.qz_miner.chain.client.ChainPreviewState;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 
-/** 目标投影保留收到次数，几何在配额检查前按坐标去重。 */
+/** 命中计数保留重复次数，目标日志按首次接纳去重且不重复消耗几何配额。 */
 public class DuplicateTargetSemanticsContractTest {
 
     private static final VisualParameters VISUALS =
         new VisualParameters(0.5D, 0.5D, 0.5D, 2.0D, 6.0D, 0.8F, 0.2F, 0.045F);
 
-    private static List<ChainTarget> collect(Iterable<ChainTarget> targets) {
+    private static List<ChainTarget> collect(ChainPreviewState.TargetBatch batch) {
         List<ChainTarget> list = new ArrayList<ChainTarget>();
-        for (ChainTarget target : targets) {
-            list.add(target);
+        for (ChainPreviewState.TargetRecord record : batch.getRecords()) {
+            list.add(record.getTarget());
         }
         return list;
     }
@@ -38,12 +38,14 @@ public class DuplicateTargetSemanticsContractTest {
         Assert.assertTrue(state.addPreviewTarget(generation, other));
 
         Assert.assertEquals("HUD 计数口径：收到的每个目标（含重复）都计入", 3, state.getMatchedCount());
-        List<ChainTarget> snapshotOrder = collect(state.captureRenderSnapshot().getTargets());
-        Assert.assertEquals("快照必须保留重复项（最新→最早）", 3, snapshotOrder.size());
+        List<ChainTarget> accepted = collect(state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH));
+        Assert.assertEquals("重复命中不得追加目标日志", 2, accepted.size());
+        Assert.assertEquals(Arrays.asList(repeated, other), accepted);
+        Assert.assertEquals(2, state.getUniqueTargetCount());
 
-        // 几何去重：同快照喂入构建器只产出 2 个块
+        // 参考构建器接收逆时间序；生产日志保持首次接纳时间序。
         ChainPreviewMesh mesh = new ChainPreviewMeshBuilder().build(
-            snapshotOrder, VISUALS, 0.045F, null);
+            VerifyFeeds.snapshot(accepted), VISUALS, 0.045F, null);
         Assert.assertEquals("几何必须去重为唯一位置数", 2, mesh.getBlockCount());
         Assert.assertFalse("重复输入不得触发容量截断（去重先于配额）", mesh.isTruncated());
     }
@@ -61,7 +63,7 @@ public class DuplicateTargetSemanticsContractTest {
     }
 
     @Test
-    public void snapshotOrderKeepsNewestFirstWithDuplicates() {
+    public void targetLogKeepsFirstAcceptanceOrderWithDuplicates() {
         ChainTarget first = new ChainTarget(0, 0, 0);
         ChainTarget second = new ChainTarget(3, 0, 0);
         ChainPreviewState state = new ChainPreviewState();
@@ -69,7 +71,10 @@ public class DuplicateTargetSemanticsContractTest {
         state.addPreviewTarget(generation, first);
         state.addPreviewTarget(generation, second);
         state.addPreviewTarget(generation, second);
-        List<ChainTarget> order = collect(state.captureRenderSnapshot().getTargets());
-        Assert.assertEquals(Arrays.asList(second, second, first), order);
+        ChainPreviewState.TargetBatch batch = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        Assert.assertEquals(Arrays.asList(first, second), collect(batch));
+        Assert.assertEquals(0, batch.getRecords().get(0).getSequence());
+        Assert.assertEquals(1, batch.getRecords().get(1).getSequence());
+        Assert.assertEquals(2, batch.getToSequence());
     }
 }

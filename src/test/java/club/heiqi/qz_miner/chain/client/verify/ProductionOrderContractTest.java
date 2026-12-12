@@ -20,7 +20,7 @@ import club.heiqi.qz_miner.chain.client.ChainPreviewState;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 
 /**
- * 用生产快照顺序驱动全量及增量装配，比较独立几何模型、目标出现顺序与稳定锚点。
+ * 验证生产日志的首次接纳顺序，并对参考构建入口比较独立几何模型、出现顺序与稳定锚点。
  * 跨锚点比较先归一化坐标，避免整体平移干扰形状判据。
  */
 public class ProductionOrderContractTest {
@@ -38,7 +38,7 @@ public class ProductionOrderContractTest {
         return list;
     }
 
-    /** 生产快照序（最新→最早）。 */
+    /** 参考构建入口的逆时间序（最新→最早）。 */
     private static List<ChainTarget> newestFirst(int... xs) {
         List<ChainTarget> list = chronological(xs);
         Collections.reverse(list);
@@ -46,20 +46,22 @@ public class ProductionOrderContractTest {
     }
 
     @Test
-    public void productionSnapshotIteratesNewestFirst() {
+    public void productionTargetLogIteratesEarliestFirst() {
         ChainPreviewState state = new ChainPreviewState();
         int generation = state.begin(new ChainTarget(0, 0, 0));
         Assert.assertTrue(state.addPreviewTarget(generation, new ChainTarget(0, 0, 0)));
         Assert.assertTrue(state.addPreviewTarget(generation, new ChainTarget(3, 0, 0)));
         Assert.assertTrue(state.addPreviewTarget(generation, new ChainTarget(6, 0, 0)));
         List<ChainTarget> feed = new ArrayList<ChainTarget>();
-        for (ChainTarget target : state.captureRenderSnapshot().getTargets()) {
-            feed.add(target);
+        ChainPreviewState.TargetBatch batch = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        for (ChainPreviewState.TargetRecord record : batch.getRecords()) {
+            Assert.assertEquals(feed.size(), record.getSequence());
+            feed.add(record.getTarget());
         }
         Assert.assertEquals(3, feed.size());
-        Assert.assertEquals("生产快照第 0 个必须是最新目标", 6, feed.get(0).getX());
+        Assert.assertEquals("生产日志第 0 个必须是最早目标", 0, feed.get(0).getX());
         Assert.assertEquals(3, feed.get(1).getX());
-        Assert.assertEquals("生产快照末位必须是最早目标", 0, feed.get(2).getX());
+        Assert.assertEquals("生产日志末位必须是最新目标", 6, feed.get(2).getX());
     }
 
     @Test

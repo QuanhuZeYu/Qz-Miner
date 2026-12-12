@@ -6,14 +6,16 @@ import java.util.List;
 import org.junit.Assert;
 import org.junit.Test;
 
+import club.heiqi.qz_miner.Config;
 import club.heiqi.qz_miner.chain.client.ChainPreviewState.RenderChange;
-import club.heiqi.qz_miner.chain.client.ChainPreviewState.RenderSnapshot;
+import club.heiqi.qz_miner.chain.client.ChainPreviewState.TargetBatch;
+import club.heiqi.qz_miner.chain.client.ChainPreviewState.TargetRecord;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 
 public class ChainPreviewStateTest {
 
     @Test
-    public void observerReceivesMonotonicHeadersAndPersistentSnapshotStaysImmutable() {
+    public void observerReceivesMonotonicHeadersAndTargetBatchStaysImmutable() {
         ChainPreviewState state = new ChainPreviewState();
         final List<RenderChange> changes = new ArrayList<RenderChange>();
         ChainPreviewState.ObserverSubscription subscription = state.observe(new ChainPreviewState.Observer() {
@@ -32,7 +34,7 @@ public class ChainPreviewStateTest {
         ChainTarget second = new ChainTarget(4, 5, 6);
         int generation = state.begin(origin);
         state.addPreviewTarget(generation, origin);
-        RenderSnapshot frozen = state.captureRenderSnapshot();
+        TargetBatch frozen = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
         state.addPreviewTarget(generation, second);
 
         Assert.assertEquals(4, changes.size());
@@ -41,21 +43,36 @@ public class ChainPreviewStateTest {
         }
         Assert.assertTrue(changes.get(1).isActive());
         Assert.assertEquals(1, changes.get(1).getGeneration());
-        Assert.assertEquals(1, frozen.getTargetCount());
-        Assert.assertEquals(java.util.Collections.singletonList(origin), collect(frozen.getTargets()));
+        Assert.assertEquals(1, frozen.getHighWatermark());
+        Assert.assertEquals(java.util.Collections.singletonList(origin), collect(frozen));
 
-        RenderSnapshot current = state.captureRenderSnapshot();
-        Assert.assertEquals(2, current.getTargetCount());
-        Assert.assertEquals(java.util.Arrays.asList(second, origin), collect(current.getTargets()));
+        TargetBatch current = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        Assert.assertEquals(2, current.getHighWatermark());
+        Assert.assertEquals(java.util.Arrays.asList(origin, second), collect(current));
+        Assert.assertEquals(0, current.getFromSequence());
+        Assert.assertEquals(2, current.getToSequence());
+        Assert.assertEquals(0, current.getRecords().get(0).getSequence());
+        Assert.assertEquals(1, current.getRecords().get(1).getSequence());
+        Assert.assertEquals(java.util.Collections.singletonList(second),
+            collect(state.readTargets(generation, frozen.getToSequence(), 1)));
+        Assert.assertEquals(java.util.Collections.singletonList(origin),
+            collect(state.readTargets(generation, 0, 1)));
+        try {
+            frozen.getRecords().clear();
+            Assert.fail("批次记录必须不可变");
+        } catch (UnsupportedOperationException expected) {
+            // 已读批次不随生产者追加或其他消费者读取改变。
+        }
         Assert.assertTrue(state.containsPreviewTarget(origin));
         Assert.assertTrue(state.containsPreviewTarget(second));
 
         state.clear();
-        RenderSnapshot cleared = state.captureRenderSnapshot();
+        TargetBatch cleared = state.readTargets(state.getGeneration(), 0, 1);
         Assert.assertFalse(cleared.isActive());
         Assert.assertEquals(2, cleared.getGeneration());
-        Assert.assertEquals(0, cleared.getTargetCount());
-        Assert.assertTrue(collect(cleared.getTargets()).isEmpty());
+        Assert.assertEquals(0, cleared.getHighWatermark());
+        Assert.assertTrue(collect(cleared).isEmpty());
+        Assert.assertNull(state.readTargets(generation, 0, 1));
 
         int observedBeforeUnsubscribe = changes.size();
         subscription.unsubscribe();
@@ -64,17 +81,17 @@ public class ChainPreviewStateTest {
     }
 
     @Test
-    public void duplicateTargetsKeepUpstreamCountButSnapshotCaptureIsConstantShape() {
+    public void duplicateTargetsKeepUpstreamCountButTargetLogKeepsFirstAcceptance() {
         ChainPreviewState state = new ChainPreviewState();
         ChainTarget target = new ChainTarget(7, 8, 9);
         int generation = state.begin(target);
         state.addPreviewTarget(generation, target);
         state.addPreviewTarget(generation, target);
 
-        RenderSnapshot snapshot = state.captureRenderSnapshot();
+        TargetBatch batch = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
         Assert.assertEquals(2, state.getMatchedCount());
-        Assert.assertEquals(2, snapshot.getTargetCount());
-        Assert.assertEquals(java.util.Arrays.asList(target, target), collect(snapshot.getTargets()));
+        Assert.assertEquals(1, batch.getHighWatermark());
+        Assert.assertEquals(java.util.Collections.singletonList(target), collect(batch));
     }
 
     @Test
@@ -94,19 +111,50 @@ public class ChainPreviewStateTest {
         Assert.assertTrue(state.addPreviewTarget(currentGeneration, new ChainTarget(3, 3, 3)));
         Assert.assertEquals(1, state.incrementScannedCount(currentGeneration));
         Assert.assertTrue(state.setCompleted(currentGeneration, true));
+        Assert.assertEquals(1, state.getFinalSequence());
+        Assert.assertFalse("末端水位发布后不能继续追加",
+            state.addPreviewTarget(currentGeneration, new ChainTarget(4, 4, 4)));
+        Assert.assertFalse("完成状态不能撤回", state.setCompleted(currentGeneration, false));
+        Assert.assertFalse(state.recordSceneSubmitted(staleGeneration, 1, 1));
+        Assert.assertTrue(state.recordSceneSubmitted(currentGeneration, 1, 1));
+        Assert.assertEquals(1, state.getSceneSubmittedSequence());
+        Assert.assertEquals(1, state.getSceneSubmittedTargetCount());
     }
 
     @Test
-    public void coreStateDoesNotApplyRenderMeshCapacity() {
+    public void coreStateFreezesEffectiveCapacityAndCountsOnlyUniqueCoordinatesAgainstIt() {
         ChainPreviewState state = new ChainPreviewState();
-        int generation = state.begin(new ChainTarget(0, 0, 0));
-        int updates = ChainPreviewMeshBuilder.MAX_RENDER_TARGETS + 1;
+        int updates = Math.max(1, Math.min(Config.clientPreviewMaxTargetsHardCap,
+            ChainPreviewMeshBuilder.MAX_RENDER_TARGETS));
+        int generation = state.begin(new ChainTarget(0, 0, 0), ChainPreviewSemanticClass.CHAIN_LOCAL,
+            ChainPreviewMeshBuilder.MAX_RENDER_TARGETS + 1);
         for (int index = 0; index < updates; index++) {
             Assert.assertTrue(state.addPreviewTarget(generation, new ChainTarget(index, 0, 0)));
         }
 
-        Assert.assertEquals(updates, state.getMatchedCount());
-        Assert.assertEquals(updates, state.captureRenderSnapshot().getTargetCount());
+        Assert.assertTrue(state.addPreviewTarget(generation, new ChainTarget(0, 0, 0)));
+        Assert.assertFalse(state.addPreviewTarget(generation, new ChainTarget(updates, 0, 0)));
+        Assert.assertEquals(updates + 1, state.getMatchedCount());
+        Assert.assertEquals(updates, state.getTargetSequence());
+        Assert.assertEquals(updates, state.getTotalCount());
+        int cursor = 0;
+        while (cursor < updates) {
+            TargetBatch batch = state.readTargets(generation, cursor, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+            Assert.assertTrue(batch.getRecords().size() <= ChainPreviewState.MAX_TARGETS_PER_BATCH);
+            Assert.assertTrue(batch.getToSequence() > cursor);
+            for (TargetRecord record : batch.getRecords()) {
+                Assert.assertEquals(cursor, record.getSequence());
+                Assert.assertEquals(new ChainTarget(cursor, 0, 0), record.getTarget());
+                cursor++;
+            }
+            Assert.assertEquals(cursor, batch.getToSequence());
+        }
+        Assert.assertEquals(updates, cursor);
+
+        int next = state.begin(new ChainTarget(0, 0, 0), ChainPreviewSemanticClass.CHAIN_LOCAL, 1);
+        Assert.assertTrue(state.addPreviewTarget(next, new ChainTarget(0, 0, 0)));
+        Assert.assertFalse("本代有效上限可以小于渲染硬顶",
+            state.addPreviewTarget(next, new ChainTarget(1, 0, 0)));
     }
 
     @Test
@@ -183,32 +231,34 @@ public class ChainPreviewStateTest {
         state.addPreviewTarget(generation, first);
         state.addPreviewTarget(generation, second);
 
-        RenderSnapshot snapshot = state.captureRenderSnapshot();
-        int[] classes = snapshot.getSemanticClasses();
-        Assert.assertEquals("数组长度必须等于目标数", snapshot.getTargetCount(), classes.length);
-        Assert.assertEquals("索引 0 对应最新目标", 0, classes[0]);
-        Assert.assertEquals(0, classes[1]);
-        Assert.assertEquals(java.util.Arrays.asList(second, first), collect(snapshot.getTargets()));
-        Assert.assertEquals("每次取用返回新的防御性拷贝",
-            snapshot.getTargetCount(), snapshot.getSemanticClasses().length);
+        TargetBatch batch = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        Assert.assertEquals(2, batch.getRecords().size());
+        Assert.assertEquals(ChainPreviewSemanticClass.CHAIN_LOCAL, batch.getRecords().get(0).getSemanticClass());
+        Assert.assertEquals(ChainPreviewSemanticClass.CHAIN_LOCAL, batch.getRecords().get(1).getSemanticClass());
+        Assert.assertEquals(java.util.Arrays.asList(first, second), collect(batch));
 
         Assert.assertTrue("代内切换只影响后续追加目标",
             state.setSemanticClass(generation, ChainPreviewSemanticClass.REMOTE_PREDICTED));
+        Assert.assertTrue(state.addPreviewTarget(generation, first));
         state.addPreviewTarget(generation, third);
-        int[] updated = state.captureRenderSnapshot().getSemanticClasses();
-        Assert.assertEquals(3, updated.length);
-        Assert.assertEquals(ChainPreviewSemanticClass.REMOTE_PREDICTED, updated[0]);
-        Assert.assertEquals("已记录目标类别不变", ChainPreviewSemanticClass.CHAIN_LOCAL, updated[1]);
-        Assert.assertEquals(ChainPreviewSemanticClass.CHAIN_LOCAL, updated[2]);
+        TargetBatch updated = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        Assert.assertEquals(3, updated.getRecords().size());
+        Assert.assertEquals("重复命中保留首次类别",
+            ChainPreviewSemanticClass.CHAIN_LOCAL, updated.getRecords().get(0).getSemanticClass());
+        Assert.assertEquals("已记录目标类别不变",
+            ChainPreviewSemanticClass.CHAIN_LOCAL, updated.getRecords().get(1).getSemanticClass());
+        Assert.assertEquals(ChainPreviewSemanticClass.REMOTE_PREDICTED,
+            updated.getRecords().get(2).getSemanticClass());
+        Assert.assertEquals("已读批次不累积新记录", 2, batch.getRecords().size());
 
         int nextGeneration = state.begin(new ChainTarget(9, 9, 9), ChainPreviewSemanticClass.UNDEFINED);
         state.addPreviewTarget(nextGeneration, new ChainTarget(9, 9, 9));
-        int[] reset = state.captureRenderSnapshot().getSemanticClasses();
-        Assert.assertEquals("跨代重置不累积", 1, reset.length);
-        Assert.assertEquals(ChainPreviewSemanticClass.UNDEFINED, reset[0]);
+        TargetBatch reset = state.readTargets(nextGeneration, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        Assert.assertEquals("跨代重置不累积", 1, reset.getRecords().size());
+        Assert.assertEquals(ChainPreviewSemanticClass.UNDEFINED, reset.getRecords().get(0).getSemanticClass());
 
         state.clear();
-        Assert.assertEquals(0, state.captureRenderSnapshot().getSemanticClasses().length);
+        Assert.assertTrue(state.readTargets(state.getGeneration(), 0, 1).getRecords().isEmpty());
     }
 
     @Test
@@ -222,17 +272,17 @@ public class ChainPreviewStateTest {
         state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
         Assert.assertEquals("非法 begin 类别归 UNDEFINED",
             ChainPreviewSemanticClass.UNDEFINED,
-            state.captureRenderSnapshot().getSemanticClasses()[0]);
+            state.readTargets(generation, 0, 1).getRecords().get(0).getSemanticClass());
 
         int negative = state.begin(new ChainTarget(1, 0, 0), -7);
         state.addPreviewTarget(negative, new ChainTarget(1, 0, 0));
         Assert.assertEquals(ChainPreviewSemanticClass.UNDEFINED,
-            state.captureRenderSnapshot().getSemanticClasses()[0]);
+            state.readTargets(negative, 0, 1).getRecords().get(0).getSemanticClass());
 
         Assert.assertTrue(state.setSemanticClass(negative, ChainPreviewSemanticClass.EXECUTED));
         state.addPreviewTarget(negative, new ChainTarget(2, 0, 0));
         Assert.assertEquals(ChainPreviewSemanticClass.EXECUTED,
-            state.captureRenderSnapshot().getSemanticClasses()[0]);
+            state.readTargets(negative, 1, 1).getRecords().get(0).getSemanticClass());
     }
 
     /**
@@ -248,17 +298,17 @@ public class ChainPreviewStateTest {
         }
         Assert.assertEquals("matchedCount 记录每次读取（含重复坐标）", 61, state.getMatchedCount());
         Assert.assertEquals("唯一坐标数必须为 1", 1, state.getUniqueTargetCount());
-        Assert.assertEquals("快照读取数同样含重复", 61, state.captureRenderSnapshot().getTargetCount());
+        Assert.assertEquals("日志只保留唯一目标", 1, state.readTargets(generation, 0, 1).getRecords().size());
 
         Assert.assertTrue(state.addPreviewTarget(generation, new ChainTarget(1, 0, 0)));
         Assert.assertEquals(62, state.getMatchedCount());
         Assert.assertEquals(2, state.getUniqueTargetCount());
     }
 
-    private static List<ChainTarget> collect(Iterable<ChainTarget> targets) {
+    private static List<ChainTarget> collect(TargetBatch batch) {
         List<ChainTarget> result = new ArrayList<ChainTarget>();
-        for (ChainTarget target : targets) {
-            result.add(target);
+        for (TargetRecord record : batch.getRecords()) {
+            result.add(record.getTarget());
         }
         return result;
     }

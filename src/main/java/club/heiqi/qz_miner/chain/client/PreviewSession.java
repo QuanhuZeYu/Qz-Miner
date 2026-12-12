@@ -42,6 +42,10 @@ final class PreviewSession {
                 && state.isActive() && state.getGeneration() == generation;
     }
 
+    boolean matchesTarget(ChainTarget target, int face, ChainMode mode, ChainSubMode subMode) {
+        return origin.equals(target) && concreteFace == face && this.mode == mode && this.subMode == subMode;
+    }
+
     boolean isOpen() {
         return !cancelled && state.isActive() && state.getGeneration() == generation && !state.isCompleted();
     }

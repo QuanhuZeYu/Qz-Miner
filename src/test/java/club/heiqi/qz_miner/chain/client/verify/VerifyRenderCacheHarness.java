@@ -7,8 +7,8 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 
-import club.heiqi.qz_miner.chain.client.ChainPreviewMesh;
 import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder;
+import club.heiqi.qz_miner.chain.client.ChainPreviewSceneUpdate;
 import club.heiqi.qz_miner.chain.client.ChainPreviewState;
 import club.heiqi.qz_miner.parallel.ParallelTaskResult;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
@@ -17,26 +17,12 @@ import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
 import club.heiqi.qz_miner.parallel.ParallelTickTask;
 
 /**
- * T31 波次 6 生产接线驱动 harness（ChainPreviewRenderCache 为包私有，经反射注入假调度器驱动）。
+ * 驱动生产缓存的调度、场景交接与提交确认；包私有入口通过反射调用。
  *
  * <p>驱动语义与生产一致：注册观察者 → 状态变更 → 缓存调度 BuildTask → 用永不 yield 的控制对象
- * 跑完整分片 → 反射 {@code pollPublication()} 取发布结果。仅驱动不复制实现。</p>
+ * 跑完整分片 → 取场景事务 → 显式确认提交。仅驱动不复制实现。</p>
  */
 public final class VerifyRenderCacheHarness {
-
-    /** 发布结果视图。 */
-    public static final class Publication {
-
-        public final ChainPreviewMesh mesh;
-        public final int generation;
-        public final long stateRevision;
-
-        Publication(ChainPreviewMesh mesh, int generation, long stateRevision) {
-            this.mesh = mesh;
-            this.generation = generation;
-            this.stateRevision = stateRevision;
-        }
-    }
 
     private final Object cache;
     private final ChainPreviewState state;
@@ -128,11 +114,11 @@ public final class VerifyRenderCacheHarness {
     }
 
     /** 跑分片直到出现发布（或达到上限），返回执行次数。 */
-    public int runUntilPublication(int maxRounds) {
+    public int runUntilSceneUpdate(int maxRounds) {
         int executed = 0;
         for (int round = 0; round < maxRounds; round++) {
             executed += runScheduled();
-            if (peekPublication() != null) {
+            if (peekSceneUpdate() != null) {
                 return executed;
             }
             if (scheduled.isEmpty()) {
@@ -142,23 +128,20 @@ public final class VerifyRenderCacheHarness {
         return executed;
     }
 
-    /** 取走发布（消费语义与生产一致：内部单槽被清空）。 */
-    public Publication pollPublication() {
-        Object publication = invoke("pollPublication");
-        return publication == null ? null : wrap(publication);
+    /** 取走事务仍占用背压；接收方提交后必须显式确认。 */
+    public ChainPreviewSceneUpdate pollSceneUpdate() {
+        return (ChainPreviewSceneUpdate) invoke("pollSceneUpdate");
     }
 
     /** 只读查看是否有待消费发布（不消费）。 */
-    public Publication peekPublication() {
+    public ChainPreviewSceneUpdate peekSceneUpdate() {
         try {
             java.lang.reflect.Field field =
-                cacheType.getDeclaredField("pendingPublication");
+                cacheType.getDeclaredField("pending");
             field.setAccessible(true);
-            Object reference = field.get(cache);
-            Object publication = ((java.util.concurrent.atomic.AtomicReference<?>) reference).get();
-            return publication == null ? null : wrap(publication);
+            return (ChainPreviewSceneUpdate) field.get(cache);
         } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException("无法读取 pendingPublication", failure);
+            throw new IllegalStateException("无法读取待交接场景", failure);
         }
     }
 
@@ -166,21 +149,13 @@ public final class VerifyRenderCacheHarness {
         return state;
     }
 
-    private Publication wrap(Object publication) {
+    public void acknowledgeScene(ChainPreviewSceneUpdate update) {
         try {
-            Class<?> type = publication.getClass();
-            Method mesh = type.getDeclaredMethod("getMesh");
-            mesh.setAccessible(true);
-            Method generation = type.getDeclaredMethod("getGeneration");
-            generation.setAccessible(true);
-            Method revision = type.getDeclaredMethod("getStateRevision");
-            revision.setAccessible(true);
-            return new Publication(
-                (ChainPreviewMesh) mesh.invoke(publication),
-                ((Integer) generation.invoke(publication)).intValue(),
-                ((Long) revision.invoke(publication)).longValue());
+            Method method = cacheType.getDeclaredMethod("acknowledgeScene", long.class, int.class, long.class);
+            method.setAccessible(true);
+            method.invoke(cache, update.getLifecycleEpoch(), update.getGeneration(), update.getSceneRevision());
         } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException("无法读取 MeshPublication", failure);
+            throw new IllegalStateException("无法确认场景提交", failure);
         }
     }
 

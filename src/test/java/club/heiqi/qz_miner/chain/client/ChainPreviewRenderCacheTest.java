@@ -20,207 +20,130 @@ public class ChainPreviewRenderCacheTest {
 
     @Test
     public void observerCoalescesDirtyChangesAndWorkerResumesAfterDeadlineYield() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-        Assert.assertEquals(0, scheduler.tasks.size());
-
-        ChainTarget origin = new ChainTarget(0, 0, 0);
-        state.begin(origin);
-        Assert.assertNotNull(cache.pollPublication());
-        state.addPreviewTarget(state.getGeneration(), origin);
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(1, 0, 0));
-        Assert.assertEquals(1, scheduler.tasks.size());
-
-        ParallelTickTask task = scheduler.tasks.get(0).task;
+        Fixture f = new Fixture();
+        Assert.assertEquals(0, f.scheduler.tasks.size());
+        int generation = f.begin(0);
+        Assert.assertNull("begin 不制造空占位事务", f.cache.pollSceneUpdate());
+        f.state.addPreviewTarget(generation, new ChainTarget(1, 0, 0));
+        Assert.assertEquals(1, f.scheduler.tasks.size());
+        ParallelTickTask task = f.scheduler.tasks.get(0).task;
         Assert.assertEquals(ParallelTaskResult.YIELDED, task.run(new YieldAfterChecksControl(5)));
-        Assert.assertNull(cache.pollPublication());
-        Assert.assertEquals(ParallelTaskResult.COMPLETED, task.run(new NeverYieldControl()));
-
-        ChainPreviewRenderCache.MeshPublication publication = cache.pollPublication();
-        Assert.assertNotNull(publication);
-        Assert.assertEquals(state.getGeneration(), publication.getGeneration());
-        Assert.assertEquals(2, publication.getMesh().getBlockCount());
-        Assert.assertEquals(1, scheduler.tasks.size());
+        Assert.assertNull(f.cache.pollSceneUpdate());
+        ChainPreviewSceneUpdate update = f.drain();
+        Assert.assertEquals(generation, update.getGeneration());
+        Assert.assertEquals(2, update.getVisibleTargetCount());
+        Assert.assertEquals(2, f.state.getSceneSubmittedSequence());
     }
 
     @Test
     public void attachingToAlreadyActiveStateBuildsExistingPersistentSnapshot() throws Exception {
         ChainPreviewState state = new ChainPreviewState();
-        ChainTarget target = new ChainTarget(3, 4, 5);
-        state.begin(target);
-        state.addPreviewTarget(state.getGeneration(), target);
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-
-        cache.observeState();
-        Assert.assertEquals(1, scheduler.tasks.size());
-        runCompleted(scheduler.tasks.get(0).task);
-        ChainPreviewRenderCache.MeshPublication publication = cache.pollPublication();
-        Assert.assertNotNull(publication);
-        Assert.assertEquals(1, publication.getMesh().getBlockCount());
+        int generation = state.begin(new ChainTarget(3, 4, 5));
+        state.addPreviewTarget(generation, new ChainTarget(3, 4, 5));
+        Fixture f = new Fixture(state);
+        Assert.assertEquals(1, f.scheduler.tasks.size());
+        Assert.assertEquals(1, f.drain().getVisibleTargetCount());
+        Assert.assertEquals(1, state.getSceneSubmittedSequence());
     }
 
     @Test
     public void activePreviewRequestsDistanceRefreshAtMostOneSecondApart() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-        state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(0, 0, 0));
-        runCompleted(scheduler.tasks.get(0).task);
-        ChainPreviewRenderCache.MeshPublication topology = cache.pollPublication();
-        Assert.assertNotNull(topology);
-
-        cache.refreshForCamera(1.0D, 2.0D, 3.0D, 0L);
-        Assert.assertEquals(2, scheduler.tasks.size());
-        runCompleted(scheduler.tasks.get(1).task);
-        ChainPreviewRenderCache.MeshPublication firstRefresh = cache.pollPublication();
-        Assert.assertNotNull(firstRefresh);
-        Assert.assertSame(topology.getMesh().vertexArray(), firstRefresh.getMesh().vertexArray());
-        Assert.assertSame(topology.getMesh().indexArray(), firstRefresh.getMesh().indexArray());
-
-        cache.refreshForCamera(
-            2.0D,
-            3.0D,
-            4.0D,
-            ChainPreviewRenderCache.EFFECT_REFRESH_INTERVAL_NANOS - 1L);
-        Assert.assertEquals(2, scheduler.tasks.size());
-
-        cache.refreshForCamera(
-            2.0D,
-            3.0D,
-            4.0D,
-            ChainPreviewRenderCache.EFFECT_REFRESH_INTERVAL_NANOS);
-        Assert.assertEquals(3, scheduler.tasks.size());
-        runCompleted(scheduler.tasks.get(2).task);
-        ChainPreviewRenderCache.MeshPublication secondRefresh = cache.pollPublication();
-        Assert.assertTrue(secondRefresh.getVisualRevision() > firstRefresh.getVisualRevision());
+        Fixture f = new Fixture();
+        f.begin(0);
+        f.drain();
+        f.backend.cpuColors = true;
+        java.util.Map<Integer, ChainPreviewMesh> topology = f.pageMeshes();
+        ChainPreviewMeshBuilder.StreamingGeneration session = f.topology();
+        long rebuilds = f.counters.getRebuilds();
+        long uploads = f.counters.getUploads();
+        f.cache.refreshForCamera(1.0D, 2.0D, 3.0D, 0L);
+        Assert.assertEquals(2, f.scheduler.tasks.size());
+        ChainPreviewSceneUpdate first = f.drain();
+        Assert.assertSame(session, f.topology());
+        assertColorRefresh(f, topology, first, rebuilds, uploads, 1.0D, 2.0D, 3.0D);
+        f.cache.refreshForCamera(2.0D, 3.0D, 4.0D, ChainPreviewRenderCache.EFFECT_REFRESH_INTERVAL_NANOS - 1L);
+        Assert.assertEquals(2, f.scheduler.tasks.size());
+        f.cache.refreshForCamera(2.0D, 3.0D, 4.0D, ChainPreviewRenderCache.EFFECT_REFRESH_INTERVAL_NANOS);
+        Assert.assertEquals(3, f.scheduler.tasks.size());
+        Assert.assertTrue(f.drain().getVisualRevision() > first.getVisualRevision());
     }
 
     @Test
     public void inFlightVisualRefreshesCoalesceBehindCompletedTopology() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-        state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(0, 0, 0));
-        cache.pollPublication();
-
-        ParallelTickTask task = scheduler.tasks.get(0).task;
+        Fixture f = new Fixture();
+        f.begin(0);
+        ParallelTickTask task = f.scheduler.tasks.get(0).task;
         Assert.assertEquals(ParallelTaskResult.YIELDED, task.run(new YieldAfterChecksControl(4)));
-        cache.refreshForCamera(100.0D, 100.0D, 100.0D, 0L);
-        cache.refreshForCamera(
-            200.0D,
-            200.0D,
-            200.0D,
-            ChainPreviewRenderCache.EFFECT_REFRESH_INTERVAL_NANOS);
-        cache.refreshForCamera(
-            300.0D,
-            300.0D,
-            300.0D,
-            ChainPreviewRenderCache.EFFECT_REFRESH_INTERVAL_NANOS * 2L);
-
-        runCompleted(task);
-        ChainPreviewRenderCache.MeshPublication topology = cache.pollPublication();
-        Assert.assertNotNull("completed topology must publish despite queued camera samples", topology);
-        Assert.assertEquals(2, scheduler.tasks.size());
-
-        runCompleted(scheduler.tasks.get(1).task);
-        ChainPreviewRenderCache.MeshPublication recolor = cache.pollPublication();
-        Assert.assertNotNull(recolor);
+        for (int index = 0; index < 3; index++) {
+            f.cache.refreshForCamera(100.0D * (index + 1), 0.0D, 0.0D,
+                ChainPreviewRenderCache.EFFECT_REFRESH_INTERVAL_NANOS * index);
+        }
+        f.work();
+        ChainPreviewSceneUpdate topology = f.cache.pollSceneUpdate();
+        f.commit(topology);
+        f.backend.cpuColors = true;
+        java.util.Map<Integer, ChainPreviewMesh> pages = f.pageMeshes();
+        ChainPreviewMeshBuilder.StreamingGeneration session = f.topology();
+        long rebuilds = f.counters.getRebuilds();
+        long uploads = f.counters.getUploads();
+        ChainPreviewSceneUpdate recolor = f.drain();
         Assert.assertTrue(recolor.getVisualRevision() > topology.getVisualRevision());
-        Assert.assertSame(topology.getMesh().vertexArray(), recolor.getMesh().vertexArray());
-        Assert.assertSame(topology.getMesh().indexArray(), recolor.getMesh().indexArray());
+        Assert.assertSame(session, f.topology());
+        assertColorRefresh(f, pages, recolor, rebuilds, uploads, 300.0D, 0.0D, 0.0D);
     }
 
     @Test
     public void lifecycleResetDetachesOldTaskAndOldGenerationCannotPublish() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-
-        state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(0, 0, 0));
-        ParallelTickTask oldTask = scheduler.tasks.get(0).task;
+        Fixture f = new Fixture();
+        f.begin(0);
+        ParallelTickTask oldTask = f.scheduler.tasks.get(0).task;
         Assert.assertEquals(ParallelTaskResult.YIELDED, oldTask.run(new YieldAfterChecksControl(4)));
-        cache.resetForLifecycle();
-        Assert.assertEquals(1, scheduler.cancelCount);
-        long resetEpoch = cache.pollPublication().getLifecycleEpoch();
-
-        state.clear();
-        ChainTarget replacement = new ChainTarget(10, 20, 30);
-        state.begin(replacement);
-        state.addPreviewTarget(state.getGeneration(), replacement);
-        Assert.assertEquals(2, scheduler.tasks.size());
+        f.cache.resetForLifecycle();
+        Assert.assertEquals(1, f.scheduler.cancelCount);
+        long epoch = f.cache.getLifecycleEpoch();
+        Assert.assertNull(f.cache.pollSceneUpdate());
+        f.state.clear();
+        int generation = f.begin(10);
         Assert.assertEquals(ParallelTaskResult.TERMINATED, oldTask.run(new NeverYieldControl()));
-
-        ParallelTickTask replacementTask = scheduler.tasks.get(1).task;
-        runCompleted(replacementTask);
-        ChainPreviewRenderCache.MeshPublication publication = cache.pollPublication();
-        Assert.assertNotNull(publication);
-        Assert.assertTrue(publication.getLifecycleEpoch() >= resetEpoch);
-        Assert.assertEquals(state.getGeneration(), publication.getGeneration());
-        Assert.assertEquals(1, publication.getMesh().getBlockCount());
+        ChainPreviewSceneUpdate update = f.drain();
+        Assert.assertEquals(epoch, update.getLifecycleEpoch());
+        Assert.assertEquals(generation, update.getGeneration());
+        Assert.assertEquals(1, update.getVisibleTargetCount());
+        assertSingleTargetBounds(f, 10, 0, 0);
     }
 
     @Test
     public void generationReplacementDuringBuildCannotPublishOldMesh() throws Exception {
-        final ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-        state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(0, 0, 0));
-        cache.pollPublication();
-
-        ParallelTickTask task = scheduler.tasks.get(0).task;
-        ParallelTickControl replaceDuringBuild = new NeverYieldControl() {
+        final Fixture f = new Fixture();
+        f.begin(0);
+        ParallelTickTask task = f.scheduler.tasks.get(0).task;
+        ParallelTickControl replacing = new NeverYieldControl() {
             private int checks;
-
             @Override
             public boolean shouldYield() {
                 if (++checks == 2) {
-                    state.clear();
-                    state.begin(new ChainTarget(30, 40, 50));
-                    state.addPreviewTarget(state.getGeneration(), new ChainTarget(30, 40, 50));
-                    Assert.assertTrue(cache.pollPublication().getMesh().isEmpty());
-                }
-                // 旧修订收尾后若错误发布，下一预算检查必须在此被观察到。
-                ChainPreviewMesh pending = peekPendingMesh(cache);
-                if (checks > 2 && pending != null && !pending.isEmpty()) {
-                    Assert.assertEquals("待发布网格必须属于新代锚点", 30, pending.getOriginX());
+                    f.state.clear();
+                    int generation = f.state.begin(new ChainTarget(30, 40, 50));
+                    f.state.addPreviewTarget(generation, new ChainTarget(30, 40, 50));
+                    Assert.assertNull(f.cache.pollSceneUpdate());
                 }
                 return false;
             }
         };
-        Assert.assertEquals(ParallelTaskResult.COMPLETED, task.run(replaceDuringBuild));
-        ChainPreviewRenderCache.MeshPublication publication = cache.pollPublication();
-        Assert.assertNotNull(publication);
-        Assert.assertEquals(state.getGeneration(), publication.getGeneration());
-        Assert.assertEquals(30, publication.getMesh().getOriginX());
-        Assert.assertEquals(40, publication.getMesh().getOriginY());
-        Assert.assertEquals(50, publication.getMesh().getOriginZ());
-        Assert.assertEquals(1, publication.getMesh().getBlockCount());
-        Assert.assertEquals("换代由当前 worker 收敛，无需重复调度", 1, scheduler.tasks.size());
+        Assert.assertEquals(ParallelTaskResult.TERMINATED, task.run(replacing));
+        ChainPreviewSceneUpdate update = f.drain();
+        Assert.assertEquals(f.state.getGeneration(), update.getGeneration());
+        Assert.assertEquals(1, update.getVisibleTargetCount());
+        assertSingleTargetBounds(f, 30, 40, 50);
+        Assert.assertEquals("新代由独立 worker 接管", 2, f.scheduler.tasks.size());
     }
 
     @Test
     public void cancelledSuspendedWorkerCannotPublishOrScheduleAgain() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-        state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(0, 0, 0));
-        cache.pollPublication();
-        ParallelTickTask task = scheduler.tasks.get(0).task;
+        Fixture f = new Fixture();
+        f.begin(0);
+        ParallelTickTask task = f.scheduler.tasks.get(0).task;
         Assert.assertEquals(ParallelTaskResult.YIELDED, task.run(new YieldAfterChecksControl(4)));
-
         Assert.assertEquals(ParallelTaskResult.TERMINATED, task.run(new NeverYieldControl() {
             @Override
             public boolean isCancelRequested() {
@@ -228,8 +151,8 @@ public class ChainPreviewRenderCacheTest {
             }
         }));
         task.cleanupAfterTermination();
-        Assert.assertNull(cache.pollPublication());
-        Assert.assertEquals("取消收尾不得重新调度", 1, scheduler.tasks.size());
+        Assert.assertNull(f.cache.pollSceneUpdate());
+        Assert.assertEquals("取消收尾不得重新调度", 1, f.scheduler.tasks.size());
     }
 
     @Test
@@ -259,50 +182,36 @@ public class ChainPreviewRenderCacheTest {
     }
 
     @Test
-    public void unconsumedPublicationIsReplacedByNewerBuildWithoutAccumulation() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-
-        state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(0, 0, 0));
-        Assert.assertEquals(1, scheduler.tasks.size());
-        runCompleted(scheduler.tasks.get(0).task);
-        Assert.assertNotNull(cache.pollPublication());
-
-        // 产出但故意不消费：单槽只保证"最新一份可被取走"，装配不得被阻止。
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(1, 0, 0));
-        Assert.assertEquals("未消费不得阻止新的装配", 2, scheduler.tasks.size());
-        runCompleted(scheduler.tasks.get(1).task);
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(2, 0, 0));
-        Assert.assertEquals("未消费仍可继续推进", 3, scheduler.tasks.size());
-        runCompleted(scheduler.tasks.get(2).task);
-
-        ChainPreviewRenderCache.MeshPublication publication = cache.pollPublication();
-        Assert.assertNotNull(publication);
-        Assert.assertEquals("单槽只保留最新一份发布（覆盖而非堆积）", 3, publication.getMesh().getBlockCount());
-        Assert.assertNull("最新一份取走后单槽必须为空", cache.pollPublication());
-        Assert.assertEquals("无待构建工作不得产生空转任务", 3, scheduler.tasks.size());
+    public void unacknowledgedSceneKeepsTransactionWhileCandidateCoalesces() throws Exception {
+        Fixture f = new Fixture();
+        int generation = f.begin(0);
+        f.work();
+        f.state.addPreviewTarget(generation, new ChainTarget(1, 0, 0));
+        f.work();
+        f.state.addPreviewTarget(generation, new ChainTarget(2, 0, 0));
+        f.work();
+        Assert.assertEquals("未确认仍可完成后续拓扑装配", 3, f.topology().getGenerationTargetCount());
+        ChainPreviewSceneUpdate first = f.cache.pollSceneUpdate();
+        Assert.assertNotNull(first);
+        Assert.assertEquals("已交接事务不可被候选覆盖", 1, first.getTargetSequence());
+        Assert.assertNull("只有一个待确认事务", f.cache.pollSceneUpdate());
+        Assert.assertEquals(0, f.state.getSceneSubmittedSequence());
+        f.commit(first);
+        ChainPreviewSceneUpdate latest = f.drain();
+        Assert.assertEquals(first.getSceneRevision(), latest.getBaseRevision());
+        Assert.assertEquals(3, latest.getVisibleTargetCount());
+        Assert.assertEquals(3, f.state.getSceneSubmittedSequence());
+        Assert.assertNull(f.cache.pollSceneUpdate());
     }
 
     @Test
     public void consumedPublicationWithoutPendingWorkDoesNotEnqueueIdleWorker() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-
-        state.begin(new ChainTarget(5, 5, 5));
-        state.addPreviewTarget(state.getGeneration(), new ChainTarget(5, 5, 5));
-        cache.pollPublication();
-        runCompleted(scheduler.tasks.get(0).task);
-        Assert.assertEquals(1, scheduler.tasks.size());
-
-        Assert.assertNotNull(cache.pollPublication());
-        Assert.assertEquals("无待构建工作时消费不得产生空转任务", 1, scheduler.tasks.size());
-        Assert.assertNull(cache.pollPublication());
-        Assert.assertEquals(1, scheduler.tasks.size());
+        Fixture f = new Fixture();
+        f.begin(5);
+        f.drain();
+        Assert.assertEquals(1, f.scheduler.tasks.size());
+        Assert.assertNull(f.cache.pollSceneUpdate());
+        Assert.assertEquals(1, f.scheduler.tasks.size());
     }
 
     @Test
@@ -338,237 +247,154 @@ public class ChainPreviewRenderCacheTest {
     @Test
     public void signalFadeModeRefreshesOnThresholdOrFallbackWhileTimerStaysOnOneHertz() throws Exception {
         final long millis = 1000000L;
-        PreviewFadeMode originalFadeMode = Config.clientPreviewFadeMode;
+        PreviewFadeMode original = Config.clientPreviewFadeMode;
         try {
             Config.clientPreviewFadeMode = PreviewFadeMode.SIGNAL;
-            ChainPreviewState state = new ChainPreviewState();
-            RecordingScheduler scheduler = new RecordingScheduler();
-            ChainPreviewRenderCache cache = cache(state, scheduler);
-            cache.observeState();
-            state.begin(new ChainTarget(0, 0, 0));
-            state.addPreviewTarget(state.getGeneration(), new ChainTarget(0, 0, 0));
-            cache.pollPublication();
-            runCompleted(scheduler.tasks.get(0).task);
-            Assert.assertNotNull(cache.pollPublication());
-            Assert.assertEquals(1, scheduler.tasks.size());
-            Assert.assertEquals("signal", cache.getVisualSettings().getFadeModeId());
-
-            long t0 = 1000000L;
-            cache.refreshForCamera(10.0D, 0.0D, 0.0D, t0);
-            Assert.assertEquals("首次刷新必须建立位移基准", 2, scheduler.tasks.size());
-            runCompleted(scheduler.tasks.get(1).task);
-            Assert.assertNotNull(cache.pollPublication());
-            Assert.assertEquals(2, scheduler.tasks.size());
-
-            ChainPreviewVisualSettings settingsBefore = cache.getVisualSettings();
-            cache.refreshForCamera(10.1D, 0.0D, 0.0D, t0 + 1L * millis);
-            Assert.assertEquals("位移不足且未超兜底不得刷新", 2, scheduler.tasks.size());
-            cache.refreshForCamera(10.1D, 0.0D, 0.0D, t0 + 249L * millis);
-            Assert.assertEquals("兜底未到不得刷新", 2, scheduler.tasks.size());
-            Assert.assertSame("刷新路径不得重建设置快照", settingsBefore, cache.getVisualSettings());
-
-            cache.refreshForCamera(10.61D, 0.0D, 0.0D, t0 + 250L * millis);
-            Assert.assertEquals("位移 0.61 格达标必须刷新", 3, scheduler.tasks.size());
-            runCompleted(scheduler.tasks.get(2).task);
-            Assert.assertNotNull(cache.pollPublication());
-            Assert.assertEquals(3, scheduler.tasks.size());
-
-            cache.refreshForCamera(10.61D, 0.0D, 0.0D, t0 + 499L * millis);
-            Assert.assertEquals("位移归零但兜底未到不得刷新", 3, scheduler.tasks.size());
-            cache.refreshForCamera(10.61D, 0.0D, 0.0D, t0 + 500L * millis);
-            Assert.assertEquals("兜底到期必须刷新", 4, scheduler.tasks.size());
-
+            Fixture f = new Fixture();
+            f.begin(0);
+            f.drain();
+            Assert.assertEquals("signal", f.cache.getVisualSettings().getFadeModeId());
+            long t0 = millis;
+            f.cache.refreshForCamera(10.0D, 0.0D, 0.0D, t0);
+            Assert.assertEquals(2, f.scheduler.tasks.size());
+            f.drain();
+            ChainPreviewVisualSettings settings = f.cache.getVisualSettings();
+            f.cache.refreshForCamera(10.1D, 0.0D, 0.0D, t0 + millis);
+            f.cache.refreshForCamera(10.1D, 0.0D, 0.0D, t0 + 249L * millis);
+            Assert.assertEquals(2, f.scheduler.tasks.size());
+            Assert.assertSame(settings, f.cache.getVisualSettings());
+            f.cache.refreshForCamera(10.61D, 0.0D, 0.0D, t0 + 250L * millis);
+            Assert.assertEquals(3, f.scheduler.tasks.size());
+            f.drain();
+            f.cache.refreshForCamera(10.61D, 0.0D, 0.0D, t0 + 499L * millis);
+            Assert.assertEquals(3, f.scheduler.tasks.size());
+            f.cache.refreshForCamera(10.61D, 0.0D, 0.0D, t0 + 500L * millis);
+            Assert.assertEquals(4, f.scheduler.tasks.size());
+            f.drain();
             Config.clientPreviewFadeMode = PreviewFadeMode.TIMER;
-            ChainPreviewState timerState = new ChainPreviewState();
-            RecordingScheduler timerScheduler = new RecordingScheduler();
-            ChainPreviewRenderCache timerCache = cache(timerState, timerScheduler);
-            timerCache.observeState();
-            timerState.begin(new ChainTarget(2, 0, 0));
-            timerState.addPreviewTarget(timerState.getGeneration(), new ChainTarget(2, 0, 0));
-            timerCache.pollPublication();
-            runCompleted(timerScheduler.tasks.get(0).task);
-            Assert.assertNotNull(timerCache.pollPublication());
-            Assert.assertEquals("timer", timerCache.getVisualSettings().getFadeModeId());
-
-            timerCache.refreshForCamera(0.0D, 0.0D, 0.0D, 0L);
-            Assert.assertEquals(2, timerScheduler.tasks.size());
-            runCompleted(timerScheduler.tasks.get(1).task);
-            Assert.assertNotNull(timerCache.pollPublication());
-            timerCache.refreshForCamera(100.0D, 0.0D, 0.0D, 500L * millis);
-            Assert.assertEquals("timer 档只看固定 1 Hz，不看位移", 2, timerScheduler.tasks.size());
-            timerCache.refreshForCamera(100.0D, 0.0D, 0.0D, 1000L * millis);
-            Assert.assertEquals("timer 档 1 Hz 到期必须刷新", 3, timerScheduler.tasks.size());
+            Fixture timer = new Fixture();
+            timer.begin(2);
+            timer.drain();
+            Assert.assertEquals("timer", timer.cache.getVisualSettings().getFadeModeId());
+            timer.cache.refreshForCamera(0.0D, 0.0D, 0.0D, 0L);
+            Assert.assertEquals(2, timer.scheduler.tasks.size());
+            timer.drain();
+            timer.cache.refreshForCamera(100.0D, 0.0D, 0.0D, 500L * millis);
+            Assert.assertEquals(2, timer.scheduler.tasks.size());
+            timer.cache.refreshForCamera(100.0D, 0.0D, 0.0D, 1000L * millis);
+            Assert.assertEquals(3, timer.scheduler.tasks.size());
+            timer.drain();
         } finally {
-            Config.clientPreviewFadeMode = originalFadeMode;
+            Config.clientPreviewFadeMode = original;
         }
     }
 
     @Test
     public void semanticClassesReachBuilderAuxForEveryLocalAndRemoteClass() throws Exception {
-        assertAuxSemanticClass(ChainPreviewSemanticClass.CHAIN_LOCAL);
-        assertAuxSemanticClass(ChainPreviewSemanticClass.SUB_MODE_LOCAL);
-        assertAuxSemanticClass(ChainPreviewSemanticClass.REMOTE_PREDICTED);
-        assertAuxSemanticClass(ChainPreviewSemanticClass.UNDEFINED);
+        for (int semanticClass : new int[] {ChainPreviewSemanticClass.CHAIN_LOCAL,
+                ChainPreviewSemanticClass.SUB_MODE_LOCAL, ChainPreviewSemanticClass.REMOTE_PREDICTED,
+                ChainPreviewSemanticClass.UNDEFINED}) {
+            Fixture f = new Fixture();
+            int generation = f.state.begin(new ChainTarget(0, 0, 0), semanticClass);
+            f.state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
+            f.drain();
+            for (ChainPreviewMesh mesh : f.meshes()) {
+                Assert.assertTrue(mesh.isAuxAvailable());
+                byte[] aux = mesh.getAux();
+                Assert.assertTrue(aux.length >= 4);
+                for (int offset = 0; offset < aux.length; offset += 4) {
+                    Assert.assertEquals(semanticClass, aux[offset] & 0xFF);
+                }
+            }
+        }
     }
 
-    private static void assertAuxSemanticClass(int semanticClass) throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-        int generation = state.begin(new ChainTarget(0, 0, 0), semanticClass);
-        state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
-        cache.pollPublication();
-        runCompleted(scheduler.tasks.get(0).task);
-        ChainPreviewRenderCache.MeshPublication publication = cache.pollPublication();
-        Assert.assertNotNull(publication);
-        ChainPreviewMesh mesh = publication.getMesh();
-        Assert.assertTrue("mesh 必须带 aAux", mesh.isAuxAvailable());
-        byte[] aux = mesh.getAux();
-        Assert.assertTrue(aux.length >= 4);
-        Assert.assertEquals("aAux.x 必须是真实 semanticClass", semanticClass, aux[0] & 0xFF);
-    }
-
-    /**
-     * 逐步到达证据（真机 61 目标只显示 1 根的核对项 1）：每推进一次 renderRevision 都必须产出新 publication，
-     * 且最终 publication 必须是「61 目标那一份」，不得停留在首修订的 1 目标快照。
-     *
-     * <p>驱动口径：生产 executor **每个 tick 都给全新 yield 预算**，因此上面的 runAll/NeverYield 与
-     * {@link #productionPerTickYieldBudgetsPublishFullMesh} 的「每 tick 新实例」才是生产形态；
-     * 禁止用单调累加、永不重置的 yield 计数器驱动任务——预算耗尽后每次 run 入口即让出，会造出
-     * 「永久饿死 + 只剩空占位发布」的假象（真机链路上不存在该语义）。</p>
-     */
     @Test
     public void progressiveTargetsEveryRevisionPublishesAndFinalMeshHoldsAllTargets() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-
-        int generation = state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
-        Assert.assertNotNull(cache.pollPublication());
-        runCompleted(scheduler.tasks.get(0).task);
-        ChainPreviewRenderCache.MeshPublication initial = cache.pollPublication();
-        Assert.assertNotNull(initial);
-        Assert.assertEquals("首修订发布必须是 1 目标", 1, initial.getMesh().getBlockCount());
-
+        Fixture f = new Fixture();
+        int generation = f.begin(0);
+        ChainPreviewSceneUpdate previous = f.drain();
+        Assert.assertEquals(1, previous.getVisibleTargetCount());
         int publications = 0;
-        int lastBlocks = 0;
         for (int index = 1; index < 61; index++) {
-            state.addPreviewTarget(generation, new ChainTarget(index * 3, 0, 0));
-            runAll(scheduler);
-            ChainPreviewRenderCache.MeshPublication publication = cache.pollPublication();
-            Assert.assertNotNull("修订 " + index + " 追加后必须产出新 publication", publication);
+            f.state.addPreviewTarget(generation, new ChainTarget(index * 3, 0, 0));
+            ChainPreviewSceneUpdate update = f.drain();
+            Assert.assertEquals(previous.getSceneRevision(), update.getBaseRevision());
+            Assert.assertEquals(index + 1, update.getVisibleTargetCount());
+            Assert.assertEquals(index + 1, f.state.getSceneSubmittedSequence());
+            previous = update;
             publications++;
-            lastBlocks = publication.getMesh().getBlockCount();
-            Assert.assertEquals("第 " + index + " 次追加的 publication 必须包含 "
-                + (index + 1) + " 个目标", index + 1, lastBlocks);
         }
-        Assert.assertEquals("60 次追加必须产生 60 份新 publication", 60, publications);
-        Assert.assertEquals("最终 publication 必须是 61 目标那一份", 61, lastBlocks);
-        Assert.assertNull("不得残留过期 publication", cache.pollPublication());
+        Assert.assertEquals(60, publications);
+        Assert.assertEquals(61, previous.getVisibleTargetCount());
+        Assert.assertNull(f.cache.pollSceneUpdate());
     }
 
-    /**
-     * 真机核对项 2：构建在「只有 1 个目标」时开始并 yield，挂起期间规划器追加到 61 个目标；
-     * 恢复后必须先发布挂起快照（1 目标，证明快照确实旧），再在同一个 runSlice 循环内重建到 61 目标，
-     * 不得把 publishedKey 错误追平到最终 revision 而停在 1 目标。
-     */
     @Test
     public void suspendedBuildOverManyRevisionsRebuildsToLatestBeforeCompletion() throws Exception {
-        final ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        final ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-
-        int generation = state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
-        Assert.assertNotNull(cache.pollPublication());
-
-        ParallelTickTask task = scheduler.tasks.get(0).task;
-        Assert.assertEquals("首个分片必须在只有 1 个目标时 yield",
-            ParallelTaskResult.YIELDED, task.run(new YieldAfterChecksControl(1)));
-        Assert.assertEquals("挂起快照必须只含 1 个目标", 1, state.getMatchedCount());
-
+        final Fixture f = new Fixture();
+        int generation = f.begin(0);
+        ParallelTickTask task = f.scheduler.tasks.get(0).task;
+        Assert.assertEquals(ParallelTaskResult.YIELDED, task.run(new YieldAfterChecksControl(1)));
         for (int index = 1; index < 61; index++) {
-            state.addPreviewTarget(generation, new ChainTarget(index * 3, 0, 0));
+            f.state.addPreviewTarget(generation, new ChainTarget(index * 3, 0, 0));
         }
-        Assert.assertEquals("挂起期间追加后必须是 61 个目标", 61, state.getMatchedCount());
-
-        ParallelTickControl yieldAfterFirstPublish = new NeverYieldControl() {
-            @Override
-            public boolean shouldYield() {
-                return peekPendingMesh(cache) != null;
-            }
-        };
-        Assert.assertEquals("恢复后必须在发布第一份（旧快照）后停在安全点",
-            ParallelTaskResult.YIELDED, task.run(yieldAfterFirstPublish));
-        ChainPreviewMesh stale = peekPendingMesh(cache);
-        Assert.assertNotNull(stale);
-        Assert.assertEquals("第一份发布必须是挂起时的 1 目标快照", 1, stale.getBlockCount());
-
-        Assert.assertEquals("同一 runSlice 循环必须继续重建到最新 revision",
-            ParallelTaskResult.COMPLETED, task.run(new NeverYieldControl()));
-        ChainPreviewRenderCache.MeshPublication latest = cache.pollPublication();
-        Assert.assertNotNull(latest);
-        Assert.assertEquals("最终 publication 必须是 61 目标那一份", 61, latest.getMesh().getBlockCount());
-        Assert.assertNull(cache.pollPublication());
+        f.work();
+        ChainPreviewSceneUpdate first = f.cache.pollSceneUpdate();
+        Assert.assertNotNull(first);
+        Assert.assertEquals("首个安全量子先交付一个目标", 1, first.getTargetSequence());
+        Assert.assertEquals("确认背压不得阻断目标装配", 61, f.topology().getGenerationTargetCount());
+        f.commit(first);
+        ChainPreviewSceneUpdate latest = f.drain();
+        Assert.assertEquals(61, latest.getTargetSequence());
+        Assert.assertEquals(61, latest.getVisibleTargetCount());
+        Assert.assertNull(f.cache.pollSceneUpdate());
     }
 
-    /**
-     * 生产形态核对（每 tick 预算重置）：executor 每个 tick 的 yield 预算都是新的，分片 yield 不得让重建
-     * 停在旧修订。若用「单调累加、永不重置」的 yield 计数器驱动，第二次 run 会在任何进展前就 yield，
-     * 造出「永久饿死 + 只有空占位发布」的假象——本用例用每 tick 全新预算排除该假象。
-     */
     @Test
     public void productionPerTickYieldBudgetsPublishFullMesh() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = cache(state, scheduler);
-        cache.observeState();
-
-        int generation = state.begin(new ChainTarget(0, 0, 0));
-        state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
+        Fixture f = new Fixture();
+        int generation = f.begin(0);
         for (int x = 1; x < 61; x++) {
-            state.addPreviewTarget(generation, new ChainTarget(x, 0, 0));
+            f.state.addPreviewTarget(generation, new ChainTarget(x, 0, 0));
         }
-        Assert.assertEquals(61, state.getMatchedCount());
-
-        List<ParallelTickTask> tasks = new ArrayList<ParallelTickTask>();
-        for (ScheduledTask scheduled : scheduler.tasks) {
-            tasks.add(scheduled.task);
-        }
-        Assert.assertFalse(tasks.isEmpty());
         int ticks = 0;
-        for (ParallelTickTask task : tasks) {
+        while (f.cursor < f.scheduler.tasks.size()) {
+            ParallelTickTask task = f.scheduler.tasks.get(f.cursor++).task;
             ParallelTaskResult result;
             do {
                 result = task.run(new YieldAfterChecksControl(2));
                 ticks++;
             } while (result == ParallelTaskResult.YIELDED && ticks < 10000);
-            Assert.assertEquals("分片续跑必须最终完成", ParallelTaskResult.COMPLETED, result);
+            Assert.assertEquals("每 tick 重置预算后必须收敛", ParallelTaskResult.COMPLETED, result);
+            ChainPreviewSceneUpdate update = f.cache.pollSceneUpdate();
+            if (update != null) {
+                f.commit(update);
+            }
         }
-
-        ChainPreviewRenderCache.MeshPublication publication = cache.pollPublication();
-        Assert.assertNotNull(publication);
-        Assert.assertEquals("每-tick 预算下最终 publication 必须是 61 目标",
-            61, publication.getMesh().getBlockCount());
-        Assert.assertFalse("不得停在空占位发布", publication.getMesh().isEmpty());
+        Assert.assertEquals(61, f.scene.getMetadata().getTargetSequence());
+        Assert.assertEquals(61, f.scene.getMetadata().getVisibleTargetCount());
+        Assert.assertTrue(f.indices() > 0);
     }
 
-    /** 诊断行格式契约：四组关键读数必须齐全且顺序固定（真机分流用）。 */
     @Test
-    public void previewDiagnosticsLineCarriesAllRequiredNumbers() {
-        String line = ChainPreviewRenderCache.formatPreviewDiagnostics(7L, 42L, 61, 61, 1, 1, 24, 3L, 2L);
-        Assert.assertEquals(
-            "previewDiag gen=7 rev=42 matched=61 stateTargetCount=61 uniquePositions=1"
-                + " meshBlockCount=1 meshIndexCount=24 uploads=3 rebuilds=2",
-            line);
-        Assert.assertFalse("已接线读数不得出现 -1 占位", line.contains("=-1"));
+    public void previewDiagnosticsExposeMatchedUniqueAndSubmittedCounts() throws Exception {
+        Fixture f = new Fixture();
+        int generation = f.begin(0);
+        for (int index = 1; index < 61; index++) {
+            f.state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
+        }
+        ChainPreviewSceneUpdate update = f.drain();
+        Assert.assertEquals(generation, update.getGeneration());
+        Assert.assertEquals(61, f.state.getMatchedCount());
+        Assert.assertEquals(1, f.state.getUniqueTargetCount());
+        Assert.assertEquals(1, update.getTargetSequence());
+        Assert.assertEquals(1, update.getVisibleTargetCount());
+        Assert.assertTrue(f.indices() > 0);
+        Assert.assertTrue(f.counters.getUploads() > 0);
+        Assert.assertEquals(1, f.state.getSceneSubmittedTargetCount());
     }
 
-    /** 默认关闭：系统属性未设置时不输出诊断；显式打开才生效（不新增用户可见配置键）。 */
     @Test
     public void previewDiagnosticsStayOffUnlessSystemPropertyEnabled() {
         String property = ChainPreviewRenderCache.DIAGNOSTICS_PROPERTY;
@@ -590,34 +416,266 @@ public class ChainPreviewRenderCacheTest {
         }
     }
 
-    private static void runAll(RecordingScheduler scheduler) throws Exception {
-        List<ScheduledTask> pending = new ArrayList<ScheduledTask>(scheduler.tasks);
-        scheduler.tasks.clear();
-        for (ScheduledTask scheduled : pending) {
-            ParallelTaskResult result = scheduled.task.run(new NeverYieldControl());
-            if (result == ParallelTaskResult.YIELDED) {
-                scheduler.tasks.add(scheduled);
+    /** 页内索引是存储布局；按有向四边形保留全部属性和重数，忽略图元追加造成的编号差异。 */
+    static void assertPageEquivalent(ChainPreviewMesh expected, ChainPreviewMesh actual) {
+        Assert.assertEquals(expected.getOriginX(), actual.getOriginX());
+        Assert.assertEquals(expected.getOriginY(), actual.getOriginY());
+        Assert.assertEquals(expected.getOriginZ(), actual.getOriginZ());
+        Assert.assertEquals(expected.getVertexCount(), actual.getVertexCount());
+        Assert.assertEquals(expected.getIndexCount(), actual.getIndexCount());
+        Assert.assertEquals(expected.getBlockCount(), actual.getBlockCount());
+        Assert.assertEquals(expected.getCulledTargetCount(), actual.getCulledTargetCount());
+        Assert.assertEquals(expected.isTruncated(), actual.isTruncated());
+        Assert.assertEquals(orientedQuads(expected), orientedQuads(actual));
+    }
+
+    private static List<List<Integer>> orientedQuads(ChainPreviewMesh mesh) {
+        float[] positions = mesh.getVertices();
+        float[] colors = mesh.getColors();
+        byte[] aux = mesh.getAux();
+        byte[] directions = mesh.getDirections();
+        int[] indices = mesh.getIndices();
+        Assert.assertTrue(mesh.isAuxAvailable());
+        Assert.assertTrue(mesh.isDirectionAvailable());
+        Assert.assertEquals(mesh.getVertexCount() * 3, positions.length);
+        Assert.assertEquals(mesh.getVertexCount() * 4, colors.length);
+        Assert.assertEquals(mesh.getVertexCount() * 4, aux.length);
+        Assert.assertEquals(mesh.getVertexCount() * 4, directions.length);
+        club.heiqi.qz_miner.chain.client.verify.VerifyMeshAudit.Report audit =
+            club.heiqi.qz_miner.chain.client.verify.VerifyMeshAudit.audit(mesh);
+        Assert.assertEquals(0, audit.indexOutOfRange);
+        Assert.assertEquals(0, audit.indexCountNotQuadAligned);
+        Assert.assertEquals(0, audit.unusedVertex);
+        List<List<Integer>> quads = new ArrayList<List<Integer>>();
+        for (int offset = 0; offset < indices.length; offset += 4) {
+            List<Integer> quad = new ArrayList<Integer>();
+            for (int corner = 0; corner < 4; corner++) {
+                int vertex = indices[offset + corner];
+                for (int axis = 0; axis < 3; axis++) {
+                    quad.add(Float.floatToIntBits(positions[vertex * 3 + axis]));
+                }
+                for (int component = 0; component < 4; component++) {
+                    quad.add(Float.floatToIntBits(colors[vertex * 4 + component]));
+                    quad.add(aux[vertex * 4 + component] & 0xFF);
+                    quad.add(directions[vertex * 4 + component] & 0xFF);
+                }
+            }
+            quads.add(quad);
+        }
+        quads.sort((left, right) -> {
+            for (int component = 0; component < left.size(); component++) {
+                int order = Integer.compare(left.get(component), right.get(component));
+                if (order != 0) {
+                    return order;
+                }
+            }
+            return 0;
+        });
+        return quads;
+    }
+
+    private static void assertColorRefresh(Fixture f, java.util.Map<Integer, ChainPreviewMesh> before,
+            ChainPreviewSceneUpdate update, long rebuilds, long uploads,
+            double cameraX, double cameraY, double cameraZ) {
+        Assert.assertFalse(update.getPages().isEmpty());
+        Assert.assertEquals("纯颜色刷新不得上传拓扑", rebuilds, f.counters.getRebuilds());
+        Assert.assertEquals("每个变化页只上传一次颜色", uploads + update.getPages().size(), f.counters.getUploads());
+        Assert.assertEquals("后端拓扑准备次数必须与实际拓扑上传一致", rebuilds, f.backend.topologyPrepares);
+        Assert.assertEquals("后端颜色准备次数必须与颜色上传一致",
+            f.counters.getUploads() - rebuilds, f.backend.colorPrepares);
+        Assert.assertEquals(before.keySet(), f.pageMeshes().keySet());
+        ChainPreviewMeshBuilder.VisualParameters visuals =
+            f.cache.getVisualSettings().meshParameters(cameraX, cameraY, cameraZ);
+        for (ChainPreviewSceneUpdate.Page change : update.getPages()) {
+            Assert.assertFalse("颜色事务不能标记拓扑变化", change.isTopologyChanged());
+            ChainPreviewMesh previous = before.get(change.getId());
+            ChainPreviewMesh next = f.pageMeshes().get(change.getId());
+            Assert.assertNotNull(previous);
+            Assert.assertSame(change.getMesh(), next);
+            Assert.assertEquals(previous.getOriginX(), next.getOriginX());
+            Assert.assertEquals(previous.getOriginY(), next.getOriginY());
+            Assert.assertEquals(previous.getOriginZ(), next.getOriginZ());
+            Assert.assertArrayEquals(previous.getVertices(), next.getVertices(), 0.0F);
+            Assert.assertArrayEquals(previous.getIndices(), next.getIndices());
+            Assert.assertArrayEquals(previous.getAux(), next.getAux());
+            Assert.assertArrayEquals(previous.getDirections(), next.getDirections());
+            float[] positions = next.getVertices();
+            float[] oldColors = previous.getColors();
+            float[] colors = next.getColors();
+            Assert.assertEquals(oldColors.length, colors.length);
+            for (int vertex = 0; vertex < next.getVertexCount(); vertex++) {
+                for (int channel = 0; channel < 3; channel++) {
+                    Assert.assertEquals(oldColors[vertex * 4 + channel], colors[vertex * 4 + channel], 0.0F);
+                }
+                Assert.assertEquals(visuals.alphaFor(
+                    next.getOriginX() + (double) positions[vertex * 3],
+                    next.getOriginY() + (double) positions[vertex * 3 + 1],
+                    next.getOriginZ() + (double) positions[vertex * 3 + 2]), colors[vertex * 4 + 3], 0.0F);
             }
         }
     }
-
-    /** 只读查看待消费发布的网格（不消费单槽）。 */
-    private static ChainPreviewMesh peekPendingMesh(ChainPreviewRenderCache cache) {
-        try {
-            java.lang.reflect.Field field =
-                ChainPreviewRenderCache.class.getDeclaredField("pendingPublication");
-            field.setAccessible(true);
-            java.util.concurrent.atomic.AtomicReference<?> reference =
-                (java.util.concurrent.atomic.AtomicReference<?>) field.get(cache);
-            Object publication = reference.get();
-            if (publication == null) {
-                return null;
+    static void assertSingleTargetBounds(Fixture f, int x, int y, int z) {
+        ChainPreviewMeshBuilder.StreamingGeneration control = new ChainPreviewMeshBuilder().beginStreamingGeneration();
+        Assert.assertTrue(control.append(new ChainTarget(x, y, z), ChainPreviewSemanticClass.UNDEFINED, 0L));
+        ChainPreviewMeshBuilder.StreamingUpdate update = control.beginUpdate(
+            f.cache.getVisualSettings().meshParameters(0.0D, 0.0D, 0.0D),
+            f.cache.getVisualSettings().getBarThickness());
+        Assert.assertTrue(update.advance(() -> false));
+        java.util.Map<Integer, ChainPreviewMesh> expected = new java.util.HashMap<Integer, ChainPreviewMesh>();
+        for (ChainPreviewSceneUpdate.Page page : update.getChangedPages()) {
+            if (!page.getMesh().isEmpty()) {
+                expected.put(page.getId(), page.getMesh());
             }
-            java.lang.reflect.Method mesh = publication.getClass().getDeclaredMethod("getMesh");
-            mesh.setAccessible(true);
-            return (ChainPreviewMesh) mesh.invoke(publication);
-        } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException("peekPendingMesh failed", failure);
+        }
+        int count = 0;
+        for (club.heiqi.qz_miner.chain.client.render.ChainPreviewScene.Page page : f.scene.pages()) {
+            ChainPreviewMesh actual = page.getMesh();
+            ChainPreviewMesh reference = expected.get(page.getId());
+            Assert.assertNotNull(reference);
+            Assert.assertEquals(reference.getOriginX(), actual.getOriginX());
+            Assert.assertEquals(reference.getOriginY(), actual.getOriginY());
+            Assert.assertEquals(reference.getOriginZ(), actual.getOriginZ());
+            Assert.assertArrayEquals(reference.getVertices(), actual.getVertices(), 0.0F);
+            Assert.assertArrayEquals(reference.getIndices(), actual.getIndices());
+            Assert.assertArrayEquals(reference.getAux(), actual.getAux());
+            count++;
+        }
+        Assert.assertEquals(expected.size(), count);
+    }
+    /** 复用生产页场景提交；仅以无 GL 后端替代资源分配，确认发生在原子提交之后。 */
+    static final class Fixture {
+        final ChainPreviewState state;
+        final RecordingScheduler scheduler = new RecordingScheduler();
+        final ChainPreviewRenderCache cache;
+        final club.heiqi.qz_miner.chain.client.render.ChainPreviewScene scene =
+            new club.heiqi.qz_miner.chain.client.render.ChainPreviewScene();
+        final club.heiqi.qz_miner.chain.client.render.ChainPreviewScaleCounters counters =
+            new club.heiqi.qz_miner.chain.client.render.ChainPreviewScaleCounters();
+        final MemoryBackend backend = new MemoryBackend();
+        int cursor;
+        Fixture() {
+            this(new ChainPreviewState());
+        }
+        Fixture(ChainPreviewState state) {
+            this.state = state;
+            cache = new ChainPreviewRenderCache(state, new ChainPreviewMeshBuilder(), scheduler);
+            cache.observeState();
+        }
+        int begin(int x) {
+            int generation = state.begin(new ChainTarget(x, 0, 0));
+            state.addPreviewTarget(generation, new ChainTarget(x, 0, 0));
+            return generation;
+        }
+        void work() throws Exception {
+            while (cursor < scheduler.tasks.size()) {
+                ScheduledTask scheduled = scheduler.tasks.get(cursor++);
+                if (!scheduled.cancelled) {
+                    runCompleted(scheduled.task);
+                }
+            }
+        }
+        ChainPreviewSceneUpdate commit(ChainPreviewSceneUpdate update) {
+            Assert.assertNotNull("必须交付场景事务", update);
+            Assert.assertTrue("场景基线必须可接续", scene.accept(update));
+            ChainPreviewSceneUpdate submitted = null;
+            for (int frame = 0; frame < 10000 && submitted == null; frame++) {
+                submitted = scene.advance(backend, counters);
+            }
+            Assert.assertSame("全部页准备后才可确认", update, submitted);
+            cache.acknowledgeScene(update.getLifecycleEpoch(), update.getGeneration(), update.getSceneRevision());
+            for (int frame = 0; frame < 10000 && !scene.canAcceptUpdate(); frame++) {
+                scene.advance(backend, counters);
+            }
+            Assert.assertTrue("废页回收必须收敛", scene.canAcceptUpdate());
+            return submitted;
+        }
+        ChainPreviewSceneUpdate drain() throws Exception {
+            for (int pass = 0; pass < 10000; pass++) {
+                work();
+                ChainPreviewSceneUpdate update = cache.pollSceneUpdate();
+                if (update == null) {
+                    Assert.assertNotNull("必须至少提交一次场景", scene.getMetadata());
+                    return scene.getMetadata();
+                }
+                commit(update);
+            }
+            throw new AssertionError("场景交接未收敛");
+        }
+        java.util.Map<Integer, ChainPreviewMesh> pageMeshes() {
+            java.util.Map<Integer, ChainPreviewMesh> result = new java.util.TreeMap<Integer, ChainPreviewMesh>();
+            for (club.heiqi.qz_miner.chain.client.render.ChainPreviewScene.Page page : scene.pages()) {
+                result.put(page.getId(), page.getMesh());
+            }
+            return result;
+        }
+        List<ChainPreviewMesh> meshes() {
+            List<ChainPreviewMesh> result = new ArrayList<ChainPreviewMesh>();
+            for (club.heiqi.qz_miner.chain.client.render.ChainPreviewScene.Page page : scene.pages()) {
+                result.add(page.getMesh());
+            }
+            return result;
+        }
+        int vertices() {
+            return meshes().stream().mapToInt(ChainPreviewMesh::getVertexCount).sum();
+        }
+        int indices() {
+            return meshes().stream().mapToInt(ChainPreviewMesh::getIndexCount).sum();
+        }
+        ChainPreviewMeshBuilder.StreamingGeneration topology() throws Exception {
+            java.lang.reflect.Field pipelineField = ChainPreviewRenderCache.class.getDeclaredField("pipeline");
+            pipelineField.setAccessible(true);
+            Object pipeline = pipelineField.get(cache);
+            java.lang.reflect.Field topologyField = pipeline.getClass().getDeclaredField("topology");
+            topologyField.setAccessible(true);
+            return (ChainPreviewMeshBuilder.StreamingGeneration) topologyField.get(pipeline);
+        }
+    }
+
+    private static final class MemoryBackend implements
+            club.heiqi.qz_miner.chain.client.render.ChainPreviewRenderBackend {
+        private boolean cpuColors;
+        private int topologyPrepares;
+        private int colorPrepares;
+
+        @Override
+        public String id() {
+            return "shader";
+        }
+        @Override
+        public boolean usesCpuColors() {
+            return cpuColors;
+        }
+        @Override
+        public boolean ensureReady() {
+            return true;
+        }
+        @Override
+        public PageResource preparePage(ChainPreviewMesh mesh, PageResource previous, boolean topologyChanged) {
+            if (topologyChanged) {
+                topologyPrepares++;
+            } else {
+                Assert.assertNotNull("颜色刷新必须有可复用的旧页资源", previous);
+                colorPrepares++;
+            }
+            return new PageResource() {};
+        }
+        @Override
+        public void drawPage(PageResource page, club.heiqi.qz_miner.chain.client.render.ChainPreviewDrawPlan plan) {}
+        @Override
+        public void releasePage(PageResource page) {}
+        @Override
+        public void uploadTopology(ChainPreviewMesh mesh) {}
+        @Override
+        public boolean uploadColors(ChainPreviewMesh mesh) {
+            return true;
+        }
+        @Override
+        public void draw(club.heiqi.qz_miner.chain.client.render.ChainPreviewDrawPlan plan) {}
+        @Override
+        public void dispose() {}
+        @Override
+        public String describe() {
+            return "内存页后端";
         }
     }
 
@@ -629,10 +687,10 @@ public class ChainPreviewRenderCacheTest {
         Assert.assertEquals(ParallelTaskResult.COMPLETED, task.run(new NeverYieldControl()));
     }
 
-    private static final class RecordingScheduler implements ChainPreviewRenderCache.TaskScheduler {
+    static final class RecordingScheduler implements ChainPreviewRenderCache.TaskScheduler {
 
-        private final List<ScheduledTask> tasks = new ArrayList<ScheduledTask>();
-        private int cancelCount;
+        final List<ScheduledTask> tasks = new ArrayList<ScheduledTask>();
+        int cancelCount;
         private Runnable onSchedule;
 
         @Override
@@ -654,10 +712,10 @@ public class ChainPreviewRenderCacheTest {
         }
     }
 
-    private static final class ScheduledTask {
+    static final class ScheduledTask {
 
-        private final ParallelTickTask task;
-        private boolean cancelled;
+        final ParallelTickTask task;
+        boolean cancelled;
 
         private ScheduledTask(ParallelTickTask task) {
             this.task = task;

@@ -18,7 +18,7 @@ import club.heiqi.qz_miner.chain.planner.ChainTarget;
 /**
  * T17 语义类别 → aAux.x 映射与同序性独立探针（T16a/T16b/T16c）。
  *
- * <p>独立覆盖：状态侧类别载体与快照目标严格同序、跨代重置、构建侧按目标写入 aux.x、
+ * <p>独立覆盖：状态记录的类别与目标严格同序、跨代重置、构建侧按目标写入 aux.x、
  * 重复目标首读类别胜出、缺失/非法类别 255 兜底与降级计数、builtin 档双路径混色逐位一致。</p>
  */
 public class SemanticAuxMappingContractTest {
@@ -29,7 +29,7 @@ public class SemanticAuxMappingContractTest {
     private static final int UNDEFINED = ChainPreviewSemanticClass.UNDEFINED;
 
     @Test
-    public void classCarrierIsSameOrderAsSnapshotTargets() {
+    public void targetRecordsKeepFirstAcceptanceClassAndOrder() {
         ChainPreviewState state = new ChainPreviewState();
         int generation = state.begin(new ChainTarget(0, 0, 0), ChainPreviewSemanticClass.CHAIN_LOCAL);
         ChainTarget first = new ChainTarget(1, 0, 0);
@@ -41,27 +41,19 @@ public class SemanticAuxMappingContractTest {
         Assert.assertTrue(state.setSemanticClass(generation, ChainPreviewSemanticClass.REMOTE_PREDICTED));
         Assert.assertTrue(state.addPreviewTarget(generation, third));
 
-        ChainPreviewState.RenderSnapshot snapshot = state.captureRenderSnapshot();
-        int[] classes = snapshot.getSemanticClasses();
-        List<ChainTarget> iterated = new ArrayList<ChainTarget>();
-        List<Integer> expected = new ArrayList<Integer>();
-        for (ChainTarget target : snapshot.getTargets()) {
-            iterated.add(target);
-            if (target.equals(third)) {
-                expected.add(Integer.valueOf(ChainPreviewSemanticClass.REMOTE_PREDICTED));
-            } else if (target.equals(second)) {
-                expected.add(Integer.valueOf(ChainPreviewSemanticClass.SUB_MODE_LOCAL));
-            } else {
-                expected.add(Integer.valueOf(ChainPreviewSemanticClass.CHAIN_LOCAL));
-            }
-        }
-        Assert.assertEquals("载体长度必须等于目标数", iterated.size(), classes.length);
-        Assert.assertEquals(3, classes.length);
-        for (int index = 0; index < classes.length; index++) {
-            Assert.assertEquals(
-                "第 " + index + " 个目标类别必须与其快照顺序对齐（target=" + iterated.get(index).getX() + "）",
-                expected.get(index).intValue(),
-                classes[index]);
+        ChainPreviewState.TargetBatch batch = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        Assert.assertEquals(3, batch.getRecords().size());
+        ChainTarget[] expectedTargets = {first, second, third};
+        int[] expectedClasses = {
+            ChainPreviewSemanticClass.CHAIN_LOCAL,
+            ChainPreviewSemanticClass.SUB_MODE_LOCAL,
+            ChainPreviewSemanticClass.REMOTE_PREDICTED
+        };
+        for (int index = 0; index < expectedTargets.length; index++) {
+            ChainPreviewState.TargetRecord record = batch.getRecords().get(index);
+            Assert.assertEquals(expectedTargets[index], record.getTarget());
+            Assert.assertEquals(index, record.getSequence());
+            Assert.assertEquals("类别与首次接纳目标同属一条记录", expectedClasses[index], record.getSemanticClass());
         }
         Assert.assertFalse(
             "陈旧代不得写入类别",
@@ -73,22 +65,22 @@ public class SemanticAuxMappingContractTest {
         ChainPreviewState state = new ChainPreviewState();
         int generation = state.begin(new ChainTarget(0, 0, 0), 99);
         Assert.assertTrue(state.addPreviewTarget(generation, new ChainTarget(0, 0, 0)));
-        ChainPreviewState.RenderSnapshot snapshot = state.captureRenderSnapshot();
-        Assert.assertEquals(1, snapshot.getSemanticClasses().length);
+        ChainPreviewState.TargetBatch batch = state.readTargets(generation, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        Assert.assertEquals(1, batch.getRecords().size());
         Assert.assertEquals(
             "非法类别必须收窄为 UNDEFINED",
             UNDEFINED,
-            snapshot.getSemanticClasses()[0]);
+            batch.getRecords().get(0).getSemanticClass());
 
         state.clear();
         int next = state.begin(new ChainTarget(5, 5, 5), ChainPreviewSemanticClass.TRUNCATED);
         Assert.assertTrue(state.addPreviewTarget(next, new ChainTarget(5, 5, 5)));
-        int[] nextClasses = state.captureRenderSnapshot().getSemanticClasses();
-        Assert.assertEquals(1, nextClasses.length);
+        ChainPreviewState.TargetBatch nextBatch = state.readTargets(next, 0, ChainPreviewState.MAX_TARGETS_PER_BATCH);
+        Assert.assertEquals(1, nextBatch.getRecords().size());
         Assert.assertEquals(
             "新代必须使用新代类别（跨代重置）",
             ChainPreviewSemanticClass.TRUNCATED,
-            nextClasses[0]);
+            nextBatch.getRecords().get(0).getSemanticClass());
     }
 
     @Test

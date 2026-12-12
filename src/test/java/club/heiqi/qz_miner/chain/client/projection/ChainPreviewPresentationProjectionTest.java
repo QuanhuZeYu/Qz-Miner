@@ -31,6 +31,8 @@ public class ChainPreviewPresentationProjectionTest {
         Assert.assertTrue(state.reportTruncation(
             generation, ChainPreviewState.TruncationReason.MAX_TARGETS, 0, 4096));
         Assert.assertTrue(state.setCompleted(generation, true));
+        Assert.assertEquals("扫描完成不代表场景已提交", 0, state.getSceneSubmittedTargetCount());
+        Assert.assertTrue(state.recordSceneSubmitted(generation, 2, 1));
 
         ClientPhaseProjection phaseProjection = new ClientPhaseProjection();
         phaseProjection.update(ChainPhase.PLANNING, 3, 100L);
@@ -59,7 +61,7 @@ public class ChainPreviewPresentationProjectionTest {
         Assert.assertTrue(header.isPreviewCompleted());
         Assert.assertEquals(0, header.getScannedCount());
         Assert.assertEquals(2, header.getMatchedCount());
-        Assert.assertEquals("visible 本轮与 matched 同源", 2, header.getVisibleCount());
+        Assert.assertEquals("visible 只取确认提交数量，不冒充接收数量", 1, header.getVisibleCount());
         Assert.assertEquals(
             ChainPreviewState.TruncationReason.MAX_TARGETS, header.getTruncationReason());
         Assert.assertEquals(0, header.getTruncatedCount());

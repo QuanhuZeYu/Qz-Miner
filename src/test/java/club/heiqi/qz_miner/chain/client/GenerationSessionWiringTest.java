@@ -1,224 +1,147 @@
 package club.heiqi.qz_miner.chain.client;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
 import org.junit.Assert;
 import org.junit.Test;
 
-import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.GenerationSession;
+import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.StreamingGeneration;
+import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.StreamingUpdate;
 import club.heiqi.qz_miner.chain.client.ChainPreviewMeshBuilder.VisualParameters;
 import club.heiqi.qz_miner.chain.planner.ChainTarget;
 import club.heiqi.qz_miner.parallel.ParallelTaskResult;
 import club.heiqi.qz_miner.parallel.ParallelTickControl;
 import club.heiqi.qz_miner.parallel.ParallelTickStage;
-import club.heiqi.qz_miner.parallel.ParallelTickSubscription;
 import club.heiqi.qz_miner.parallel.ParallelTickTask;
 
-/** B4.1 第二步生产接线：代内 extend 等价性、锚点稳定、换代重置与单槽覆盖语义。 */
+/** 流式拓扑生产接线：增量等价性、页锚点稳定、换代重置与确认背压。 */
 public class GenerationSessionWiringTest {
 
     private static final float THICKNESS = 0.045F;
     private static final VisualParameters VISUALS = new VisualParameters(
         0.0D, 0.0D, 0.0D, 2.0D, 6.0D, 0.78F, 0.15F, THICKNESS);
 
-    /** 生产快照序（最新→最早）。 */
-    private static List<ChainTarget> newestFirst(List<ChainTarget> chronological) {
-        List<ChainTarget> result = new ArrayList<ChainTarget>(chronological);
-        Collections.reverse(result);
-        return result;
-    }
-
-    private static void assertMeshEqual(ChainPreviewMesh expected, ChainPreviewMesh actual) {
-        Assert.assertArrayEquals(expected.getVertices(), actual.getVertices(), 0.0F);
-        Assert.assertArrayEquals(expected.getColors(), actual.getColors(), 0.0F);
-        Assert.assertArrayEquals(expected.getIndices(), actual.getIndices());
-        Assert.assertArrayEquals(expected.getAux(), actual.getAux());
-        Assert.assertEquals(expected.getOriginX(), actual.getOriginX());
-        Assert.assertEquals(expected.getOriginY(), actual.getOriginY());
-        Assert.assertEquals(expected.getOriginZ(), actual.getOriginZ());
-        Assert.assertEquals(expected.getBlockCount(), actual.getBlockCount());
-        Assert.assertEquals(expected.isTruncated(), actual.isTruncated());
-    }
-
     @Test
-    public void incrementalExtendsMatchSingleShotSessionByteForByte() {
-        List<ChainTarget> chronological = Arrays.asList(
+    public void incrementalExtendsMatchSingleShotOrientedPageGeometry() {
+        List<ChainTarget> targets = Arrays.asList(
             new ChainTarget(0, 0, 0), new ChainTarget(3, 0, 0), new ChainTarget(6, 0, 0));
-
-        ChainPreviewMesh singleShot = new ChainPreviewMeshBuilder().beginGeneration()
-            .extend(newestFirst(chronological), null, VISUALS, THICKNESS);
-
-        GenerationSession session = new ChainPreviewMeshBuilder().beginGeneration();
-        ChainPreviewMesh step1 = session.extend(newestFirst(chronological.subList(0, 1)), null, VISUALS, THICKNESS);
-        Assert.assertEquals(1, step1.getBlockCount());
-        ChainPreviewMesh step2 = session.extend(newestFirst(chronological.subList(0, 2)), null, VISUALS, THICKNESS);
-        Assert.assertEquals(2, step2.getBlockCount());
-        ChainPreviewMesh step3 = session.extend(newestFirst(chronological), null, VISUALS, THICKNESS);
-        Assert.assertEquals(3, step3.getBlockCount());
-
-        assertMeshEqual(singleShot, step3);
-        Assert.assertEquals("锚点必须是代内最早目标", 0, step3.getOriginX());
-        Assert.assertEquals("锚点在代内稳定", 0, session.getAnchorX());
-        Assert.assertEquals("代内增量不应触发重锚", 0, session.getReanchorCount());
+        StreamingGeneration single = new ChainPreviewMeshBuilder().beginStreamingGeneration();
+        StreamingGeneration incremental = new ChainPreviewMeshBuilder().beginStreamingGeneration();
+        java.util.Map<Integer, ChainPreviewMesh> pages = new java.util.TreeMap<Integer, ChainPreviewMesh>();
+        for (int index = 0; index < targets.size(); index++) {
+            Assert.assertTrue(single.append(targets.get(index), ChainPreviewSemanticClass.UNDEFINED, index));
+            Assert.assertTrue(incremental.append(targets.get(index), ChainPreviewSemanticClass.UNDEFINED, index));
+            StreamingUpdate update = incremental.beginUpdate(VISUALS, THICKNESS);
+            Assert.assertTrue(update.advance(() -> false));
+            Assert.assertEquals(index + 1, update.getVisibleTargetCount());
+            for (ChainPreviewSceneUpdate.Page page : update.getChangedPages()) {
+                if (page.getMesh().isEmpty()) {
+                    pages.remove(page.getId());
+                } else {
+                    pages.put(page.getId(), page.getMesh());
+                }
+            }
+        }
+        StreamingUpdate full = single.beginUpdate(VISUALS, THICKNESS);
+        Assert.assertTrue(full.advance(() -> false));
+        Assert.assertEquals(full.getPageCount(), pages.size());
+        for (ChainPreviewSceneUpdate.Page page : full.getChangedPages()) {
+            Assert.assertNotNull(pages.get(page.getId()));
+            ChainPreviewRenderCacheTest.assertPageEquivalent(page.getMesh(), pages.get(page.getId()));
+        }
+        Assert.assertEquals(3, incremental.getGenerationTargetCount());
     }
 
     @Test
     public void renderCacheKeepsAnchorInGenerationAndResetsOnNewGeneration() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = new ChainPreviewRenderCache(
-            state, new ChainPreviewMeshBuilder(), scheduler);
-        cache.observeState();
-
-        int firstGeneration = state.begin(new ChainTarget(0, 0, 0), ChainPreviewSemanticClass.CHAIN_LOCAL);
-        state.addPreviewTarget(firstGeneration, new ChainTarget(0, 0, 0));
-        cache.pollPublication();
-        runCompleted(scheduler.tasks.get(0));
-        ChainPreviewRenderCache.MeshPublication first = cache.pollPublication();
-        Assert.assertNotNull(first);
-        Assert.assertEquals(1, first.getMesh().getBlockCount());
-        Assert.assertEquals("锚点=代内最早目标", 0, first.getMesh().getOriginX());
-        GenerationSession firstSession = generationSessionOf(cache);
-        Assert.assertNotNull("首发必须建立代内增量会话", firstSession);
-
-        state.addPreviewTarget(firstGeneration, new ChainTarget(3, 0, 0));
-        runCompleted(scheduler.tasks.get(1));
-        ChainPreviewRenderCache.MeshPublication second = cache.pollPublication();
-        Assert.assertNotNull(second);
-        Assert.assertEquals(2, second.getMesh().getBlockCount());
-        Assert.assertEquals("代内追加不得换锚点", 0, second.getMesh().getOriginX());
-        Assert.assertSame("同代推进必须复用同一增量装配会话", firstSession, generationSessionOf(cache));
-        Assert.assertEquals("同代增量不得触发重锚", 0, firstSession.getReanchorCount());
-
-        int secondGeneration = state.begin(new ChainTarget(40, 0, 0), ChainPreviewSemanticClass.SUB_MODE_LOCAL);
+        ChainPreviewRenderCacheTest.Fixture f = new ChainPreviewRenderCacheTest.Fixture();
+        int firstGeneration = f.begin(0);
+        f.drain();
+        StreamingGeneration first = f.topology();
+        java.util.Map<Integer, int[]> anchors = new java.util.HashMap<Integer, int[]>();
+        for (club.heiqi.qz_miner.chain.client.render.ChainPreviewScene.Page page : f.scene.pages()) {
+            ChainPreviewMesh mesh = page.getMesh();
+            anchors.put(page.getId(), new int[] {mesh.getOriginX(), mesh.getOriginY(), mesh.getOriginZ()});
+        }
+        f.state.addPreviewTarget(firstGeneration, new ChainTarget(3, 0, 0));
+        Assert.assertEquals(2, f.drain().getVisibleTargetCount());
+        Assert.assertSame("同代继续使用同一流式拓扑", first, f.topology());
+        for (club.heiqi.qz_miner.chain.client.render.ChainPreviewScene.Page page : f.scene.pages()) {
+            int[] anchor = anchors.get(page.getId());
+            if (anchor != null) {
+                ChainPreviewMesh mesh = page.getMesh();
+                Assert.assertArrayEquals(anchor, new int[] {mesh.getOriginX(), mesh.getOriginY(), mesh.getOriginZ()});
+            }
+        }
+        int secondGeneration = f.begin(40);
         Assert.assertNotEquals(firstGeneration, secondGeneration);
-        state.addPreviewTarget(secondGeneration, new ChainTarget(40, 0, 0));
-        runCompleted(scheduler.tasks.get(2));
-        ChainPreviewRenderCache.MeshPublication third = cache.pollPublication();
-        Assert.assertNotNull(third);
-        Assert.assertEquals("换代后发布必须属于新代", secondGeneration, third.getGeneration());
-        Assert.assertEquals("换代不得残留上一代几何", 1, third.getMesh().getBlockCount());
-        Assert.assertEquals("新代锚点必须重置为新代最早目标", 40, third.getMesh().getOriginX());
+        ChainPreviewSceneUpdate next = f.drain();
+        Assert.assertEquals(secondGeneration, next.getGeneration());
+        Assert.assertEquals(0L, next.getBaseRevision());
+        Assert.assertEquals(1, next.getVisibleTargetCount());
+        Assert.assertNotSame(first, f.topology());
+        Assert.assertTrue(first.isDisposed());
+        ChainPreviewRenderCacheTest.assertSingleTargetBounds(f, 40, 0, 0);
     }
 
     @Test
     public void unconsumedPublicationIsReplacedByNewerIncrementalBuild() throws Exception {
-        ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        ChainPreviewRenderCache cache = new ChainPreviewRenderCache(
-            state, new ChainPreviewMeshBuilder(), scheduler);
-        cache.observeState();
-
-        int generation = state.begin(new ChainTarget(0, 0, 0), ChainPreviewSemanticClass.CHAIN_LOCAL);
-        state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
-        cache.pollPublication();
-        runCompleted(scheduler.tasks.get(0));
-        // 产出但故意不消费：单槽语义只保证"最新一份可被取走"，装配不得被阻止。
-        state.addPreviewTarget(generation, new ChainTarget(3, 0, 0));
-        Assert.assertFalse("未消费不得阻止新的装配", scheduler.tasks.isEmpty());
-        runScheduled(scheduler);
-
-        ChainPreviewMesh pending = peekPendingMesh(cache);
-        Assert.assertNotNull("单槽必须持有最新一份发布", pending);
-        Assert.assertEquals("单槽必须被更新的一代覆盖（而非阻塞在原地）", 2, pending.getBlockCount());
-        Assert.assertEquals(
-            "同代推进必须走增量路径：锚点不得漂移",
-            0,
-            pending.getOriginX());
-        ChainPreviewRenderCache.MeshPublication advanced = cache.pollPublication();
-        Assert.assertNotNull(advanced);
-        Assert.assertEquals(2, advanced.getMesh().getBlockCount());
-        Assert.assertEquals("最新一份取走后单槽必须为空（不得堆积）", null, peekPendingMesh(cache));
-        Assert.assertNull("不得堆积额外的历史发布", cache.pollPublication());
+        ChainPreviewRenderCacheTest.Fixture f = new ChainPreviewRenderCacheTest.Fixture();
+        int generation = f.begin(0);
+        f.work();
+        StreamingGeneration topology = f.topology();
+        f.state.addPreviewTarget(generation, new ChainTarget(3, 0, 0));
+        f.work();
+        Assert.assertSame(topology, f.topology());
+        Assert.assertEquals(2, topology.getGenerationTargetCount());
+        ChainPreviewSceneUpdate first = f.cache.pollSceneUpdate();
+        Assert.assertNotNull(first);
+        Assert.assertEquals("未确认事务不可被覆盖", 1, first.getTargetSequence());
+        Assert.assertNull(f.cache.pollSceneUpdate());
+        f.cache.acknowledgeScene(first.getLifecycleEpoch() + 1L, generation, first.getSceneRevision());
+        Assert.assertEquals("错误确认不得推进提交水位", 0, f.state.getSceneSubmittedSequence());
+        f.work();
+        Assert.assertNull("错误确认不得释放下一事务", f.cache.pollSceneUpdate());
+        f.commit(first);
+        ChainPreviewSceneUpdate advanced = f.drain();
+        Assert.assertEquals(first.getSceneRevision(), advanced.getBaseRevision());
+        Assert.assertEquals(2, advanced.getVisibleTargetCount());
+        Assert.assertEquals(2, f.state.getSceneSubmittedSequence());
+        Assert.assertNull(f.cache.pollSceneUpdate());
     }
 
-    /**
-     * 同一次分片内状态连续推进（远端目标同帧到达）：未消费发布不得阻断重建，
-     * 且每次重建必须仍走同一代增量会话（锚点不漂移、不重锚），单槽始终只留最新一份。
-     */
     @Test
     public void sameSliceChurnRebuildsIncrementallyWithoutAccumulation() throws Exception {
-        final ChainPreviewState state = new ChainPreviewState();
-        RecordingScheduler scheduler = new RecordingScheduler();
-        final ChainPreviewRenderCache cache = new ChainPreviewRenderCache(
-            state, new ChainPreviewMeshBuilder(), scheduler);
-        cache.observeState();
-
-        final int generation = state.begin(new ChainTarget(0, 0, 0), ChainPreviewSemanticClass.CHAIN_LOCAL);
-        state.addPreviewTarget(generation, new ChainTarget(0, 0, 0));
-        cache.pollPublication();
-        runCompleted(scheduler.tasks.get(0));
-        GenerationSession session = generationSessionOf(cache);
-        Assert.assertNotNull("首发必须建立代内增量会话", session);
-        // 首发故意不消费：未消费发布不得阻断同帧内的后续推进。
-        Assert.assertEquals(1, peekPendingMesh(cache).getBlockCount());
-
-        state.addPreviewTarget(generation, new ChainTarget(3, 0, 0));
+        final ChainPreviewRenderCacheTest.Fixture f = new ChainPreviewRenderCacheTest.Fixture();
+        final int generation = f.begin(0);
+        f.work();
+        StreamingGeneration topology = f.topology();
+        f.state.addPreviewTarget(generation, new ChainTarget(3, 0, 0));
         final int[] churn = {0};
         HookControl control = new HookControl(new Runnable() {
             @Override
             public void run() {
                 if (churn[0] < 4) {
                     churn[0]++;
-                    state.addPreviewTarget(generation, new ChainTarget(3 + churn[0] * 3, 0, 0));
+                    f.state.addPreviewTarget(generation, new ChainTarget(3 + churn[0] * 3, 0, 0));
                 }
             }
         });
-        ParallelTickTask worker = scheduler.tasks.get(scheduler.tasks.size() - 1);
+        ParallelTickTask worker = f.scheduler.tasks.get(f.cursor++).task;
         Assert.assertEquals(ParallelTaskResult.COMPLETED, worker.run(control));
-
-        Assert.assertTrue("同一次分片内必须发生多次重建（实际 " + churn[0] + " 次推进）", churn[0] >= 4);
-        Assert.assertSame("同帧重建必须复用同一增量会话", session, generationSessionOf(cache));
-        Assert.assertEquals("同帧增量不得重锚", 0, session.getReanchorCount());
-        ChainPreviewMesh pending = peekPendingMesh(cache);
-        Assert.assertNotNull("单槽必须持有最新一份发布", pending);
-        Assert.assertEquals(
-            "单槽只保留最新一份（覆盖而非堆积）",
-            2 + churn[0],
-            pending.getBlockCount());
-        Assert.assertEquals("锚点必须稳定在代内最早目标", 0, pending.getOriginX());
-        Assert.assertNotNull(cache.pollPublication());
-        Assert.assertNull("取走最新一份后单槽必须为空", peekPendingMesh(cache));
-    }
-
-    private static void runScheduled(RecordingScheduler scheduler) throws Exception {
-        List<ParallelTickTask> pending = new ArrayList<ParallelTickTask>(scheduler.tasks);
-        scheduler.tasks.clear();
-        for (ParallelTickTask task : pending) {
-            ParallelTaskResult result = task.run(new NeverYieldControl());
-            if (result == ParallelTaskResult.YIELDED) {
-                scheduler.tasks.add(task);
-            }
-        }
-    }
-
-    private static void runCompleted(ParallelTickTask task) throws Exception {
-        Assert.assertEquals(ParallelTaskResult.COMPLETED, task.run(new NeverYieldControl()));
-    }
-
-    /** 只读查看当前代的增量装配会话（不消费、不推进会话）。 */
-    private static GenerationSession generationSessionOf(ChainPreviewRenderCache cache) throws Exception {
-        java.lang.reflect.Field field = ChainPreviewRenderCache.class.getDeclaredField("generationSession");
-        field.setAccessible(true);
-        return (GenerationSession) field.get(cache);
-    }
-
-    /** 只读查看待消费发布的网格（不消费单槽）。 */
-    private static ChainPreviewMesh peekPendingMesh(ChainPreviewRenderCache cache) throws Exception {
-        java.lang.reflect.Field field = ChainPreviewRenderCache.class.getDeclaredField("pendingPublication");
-        field.setAccessible(true);
-        java.util.concurrent.atomic.AtomicReference<?> reference =
-            (java.util.concurrent.atomic.AtomicReference<?>) field.get(cache);
-        Object publication = reference.get();
-        if (publication == null) {
-            return null;
-        }
-        java.lang.reflect.Method mesh = publication.getClass().getDeclaredMethod("getMesh");
-        mesh.setAccessible(true);
-        return (ChainPreviewMesh) mesh.invoke(publication);
+        Assert.assertEquals(4, churn[0]);
+        Assert.assertSame(topology, f.topology());
+        Assert.assertEquals(2 + churn[0], topology.getGenerationTargetCount());
+        ChainPreviewSceneUpdate first = f.cache.pollSceneUpdate();
+        Assert.assertNotNull(first);
+        Assert.assertEquals(1, first.getTargetSequence());
+        f.commit(first);
+        ChainPreviewSceneUpdate latest = f.drain();
+        Assert.assertEquals(first.getSceneRevision(), latest.getBaseRevision());
+        Assert.assertEquals(2 + churn[0], latest.getTargetSequence());
+        Assert.assertEquals(2 + churn[0], latest.getVisibleTargetCount());
+        Assert.assertNull(f.cache.pollSceneUpdate());
     }
 
     /** 每次被询问 shouldYield 时触发一次钩子（不 yield）：模拟同帧内连续到达的状态变更。 */
@@ -267,56 +190,4 @@ public class GenerationSessionWiringTest {
         }
     }
 
-    private static final class RecordingScheduler implements ChainPreviewRenderCache.TaskScheduler {
-
-        private final List<ParallelTickTask> tasks = new ArrayList<ParallelTickTask>();
-
-        @Override
-        public ParallelTickSubscription schedule(ParallelTickTask task) {
-            tasks.add(task);
-            return new ParallelTickSubscription() {
-                @Override
-                public void unregister() {
-                }
-            };
-        }
-    }
-
-    private static final class NeverYieldControl implements ParallelTickControl {
-
-        @Override
-        public long getTickId() {
-            return 1L;
-        }
-
-        @Override
-        public ParallelTickStage getStage() {
-            return ParallelTickStage.CLIENT_POST;
-        }
-
-        @Override
-        public boolean isWindowOpen() {
-            return true;
-        }
-
-        @Override
-        public boolean isCancelRequested() {
-            return false;
-        }
-
-        @Override
-        public boolean shouldYield() {
-            return false;
-        }
-
-        @Override
-        public long getElapsedNanoTime() {
-            return 0L;
-        }
-
-        @Override
-        public String getCancelReason() {
-            return "";
-        }
-    }
 }

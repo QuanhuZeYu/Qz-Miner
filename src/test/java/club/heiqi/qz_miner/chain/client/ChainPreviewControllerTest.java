@@ -137,22 +137,26 @@ public class ChainPreviewControllerTest {
         setField(controller, "previewConcreteFace", Integer.valueOf(2));
         setField(controller, "previewMode", ChainMode.CHAIN);
         setField(controller, "previewSubMode", ChainSubMode.CHAIN_BASE);
+        PreviewSession session = new PreviewSession(controller.getPreviewState(), generation, null, null,
+            target, 2, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE, 4096,
+            ChainPreviewState.TruncationReason.MAX_TARGETS);
+        setField(controller, "currentPreviewSession", session);
 
         Assert.assertTrue("冻结身份全等必须有效（live 已切到 AREA 也不得影响）",
-                isPreviewStillValid(controller, generation, target, 2, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
-        Assert.assertFalse("generation 变化必须失效", isPreviewStillValid(
-                controller, generation + 1, target, 2, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
-        Assert.assertFalse("face 变化必须失效", isPreviewStillValid(
-                controller, generation, target, 3, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
-        Assert.assertFalse("mode 变化必须失效", isPreviewStillValid(
-                controller, generation, target, 2, ChainMode.AREA, ChainSubMode.CHAIN_BASE));
-        Assert.assertFalse("subMode 变化必须失效", isPreviewStillValid(
-                controller, generation, target, 2, ChainMode.CHAIN, ChainSubMode.CHAIN_ORE));
-        Assert.assertFalse("目标变化必须失效", isPreviewStillValid(
-                controller, generation, new ChainTarget(9, 9, 9), 2, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
+                session.matchesTarget(new ChainTarget(5, 64, -3), 2, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
+        Assert.assertTrue("本代会话必须匹配所属上下文", session.matches(null, null));
+        Assert.assertFalse("face 变化必须失效",
+                session.matchesTarget(target, 3, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
+        Assert.assertFalse("mode 变化必须失效",
+                session.matchesTarget(target, 2, ChainMode.AREA, ChainSubMode.CHAIN_BASE));
+        Assert.assertFalse("subMode 变化必须失效",
+                session.matchesTarget(target, 2, ChainMode.CHAIN, ChainSubMode.CHAIN_ORE));
+        Assert.assertFalse("目标变化必须失效",
+                session.matchesTarget(new ChainTarget(9, 9, 9), 2, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
         live.setChainKeyPressed(false);
-        Assert.assertFalse("按键释放必须失效", isPreviewStillValid(
-                controller, generation, target, 2, ChainMode.CHAIN, ChainSubMode.CHAIN_BASE));
+        Assert.assertFalse("按键释放必须失效", isPreviewStillValid(controller, session));
+        controller.getPreviewState().begin(target);
+        Assert.assertFalse("generation 变化必须失效", session.matches(null, null));
     }
 
     @Test
@@ -227,13 +231,11 @@ public class ChainPreviewControllerTest {
         method.invoke(controller, Boolean.valueOf(clearSeedLease));
     }
 
-    private static boolean isPreviewStillValid(ChainPreviewController controller, int generation,
-            ChainTarget target, int concreteFace, ChainMode mode, ChainSubMode subMode) throws Exception {
+    private static boolean isPreviewStillValid(ChainPreviewController controller, PreviewSession session) throws Exception {
         Method method = ChainPreviewController.class.getDeclaredMethod("isPreviewStillValid",
-                int.class, ChainTarget.class, int.class, ChainMode.class, ChainSubMode.class);
+                PreviewSession.class);
         method.setAccessible(true);
-        return ((Boolean) method.invoke(controller, Integer.valueOf(generation), target,
-                Integer.valueOf(concreteFace), mode, subMode)).booleanValue();
+        return ((Boolean) method.invoke(controller, session)).booleanValue();
     }
 
     private static Object fieldValue(Object target, String name) throws Exception {

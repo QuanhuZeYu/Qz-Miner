@@ -36,6 +36,10 @@ public class ProjectionContractTest {
             generation, ChainPreviewState.TruncationReason.MAX_TARGETS, 0, 4096));
 
         ChainPreviewPresentationProjection projection = new ChainPreviewPresentationProjection();
+        ChainPreviewPresentationHeader pending = projection.sampleAndPublish(
+            state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
+        Assert.assertEquals("接收目标不能冒充场景提交", 0, pending.getVisibleCount());
+        Assert.assertTrue(state.recordSceneSubmitted(generation, 2, 1));
         ChainPreviewPresentationHeader header = projection.sampleAndPublish(
             state, null, null, WORLD, LIFECYCLE, ROUND, CONFIG_REV, TARGET_RULES_REV, true);
 
@@ -46,7 +50,7 @@ public class ProjectionContractTest {
         Assert.assertFalse(header.isPreviewCompleted());
         Assert.assertEquals(3, header.getScannedCount());
         Assert.assertEquals(2, header.getMatchedCount());
-        Assert.assertEquals("visible 本轮与 matched 同源", 2, header.getVisibleCount());
+        Assert.assertEquals("visible 只投影确认提交数量，与接收数量分离", 1, header.getVisibleCount());
         Assert.assertEquals(
             ChainPreviewState.TruncationReason.MAX_TARGETS, header.getTruncationReason());
         Assert.assertEquals(0, header.getTruncatedCount());
@@ -60,7 +64,7 @@ public class ProjectionContractTest {
         Assert.assertEquals(CONFIG_REV, header.getConfigRevision());
         Assert.assertEquals(TARGET_RULES_REV, header.getTargetRulesRevision());
         Assert.assertTrue(header.isTruncationSignalEnabled());
-        Assert.assertTrue("首次发布 revision 必须为 1", header.getRevision() >= 1L);
+        Assert.assertEquals("提交确认变化必须提升发布 revision", pending.getRevision() + 1L, header.getRevision());
         Assert.assertSame(header, projection.currentHeader());
     }
 

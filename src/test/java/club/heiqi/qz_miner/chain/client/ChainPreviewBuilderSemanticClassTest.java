@@ -19,7 +19,7 @@ import club.heiqi.qz_miner.chain.planner.ChainTarget;
  *
  * <p>契约：载体与目标迭代顺序严格同序；顶点去重后语义类别与 appearOrder 同源，取最小
  * incident 目标（即最小出现序号）的类别；载体缺失/越界/非法值按 255 兜底且可观察、绝不错位；
- * colors 流不因类别分叉（builtin 基线）。主夹具为相邻链，隔离方块只作补充。</p>
+ * colors 流按同一类别消费 builtin 六色，CHAIN 兜底保留精确基线。主夹具为相邻链，隔离方块只作补充。</p>
  */
 public class ChainPreviewBuilderSemanticClassTest {
 
@@ -149,7 +149,7 @@ public class ChainPreviewBuilderSemanticClassTest {
     }
 
     @Test
-    public void builtinColorStreamStaysBaselineWhileClassesVary() {
+    public void builtinColorStreamFollowsSemanticPaletteWhileClassesVary() {
         int[] carrier = {ChainPreviewSemanticClass.REMOTE_PREDICTED,
             ChainPreviewSemanticClass.TRUNCATED,
             ChainPreviewSemanticClass.EXECUTED};
@@ -157,14 +157,30 @@ public class ChainPreviewBuilderSemanticClassTest {
             chain(3), visuals(), 0.045F, carrier);
 
         float[] colors = mesh.getColors();
+        byte[] aux = mesh.getAux();
         Assert.assertEquals(mesh.getVertexFloatCount() / 3 * 4, colors.length);
         for (int offset = 0; offset < colors.length; offset += 4) {
-            Assert.assertEquals(0.25F, colors[offset], 0.0F);
-            Assert.assertEquals(0.9F, colors[offset + 1], 0.0F);
-            Assert.assertEquals(1.0F, colors[offset + 2], 0.0F);
+            int semanticClass = aux[offset] & 0xFF;
+            // 远端与截断使用业务色；EXECUTED 保留类仍兜底精确 CHAIN 色，不做 8bit 往返。
+            float[] expected;
+            switch (semanticClass) {
+                case ChainPreviewSemanticClass.REMOTE_PREDICTED:
+                    expected = new float[] {143.0F / 255.0F, 169.0F / 255.0F, 208.0F / 255.0F};
+                    break;
+                case ChainPreviewSemanticClass.TRUNCATED:
+                    expected = new float[] {248.0F / 255.0F, 200.0F / 255.0F, 88.0F / 255.0F};
+                    break;
+                default:
+                    Assert.assertEquals(ChainPreviewSemanticClass.EXECUTED, semanticClass);
+                    expected = new float[] {0.25F, 0.9F, 1.0F};
+                    break;
+            }
+            Assert.assertEquals(expected[0], colors[offset], 0.0F);
+            Assert.assertEquals(expected[1], colors[offset + 1], 0.0F);
+            Assert.assertEquals(expected[2], colors[offset + 2], 0.0F);
             Assert.assertTrue(colors[offset + 3] >= 0.2F && colors[offset + 3] <= 0.8F);
         }
-        Assert.assertTrue("类别必须实际分叉，颜色流仍保持基线", distinctClasses(mesh) >= 2);
+        Assert.assertTrue("类别必须实际分叉并分别消费业务色", distinctClasses(mesh) >= 2);
     }
 
     /** 生产快照序（最新→最早）：公共 begin/build 入口的喂入语义（内部翻转为时间序装配）。 */
