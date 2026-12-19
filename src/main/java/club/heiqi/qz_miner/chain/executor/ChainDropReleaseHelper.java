@@ -1,7 +1,5 @@
 package club.heiqi.qz_miner.chain.executor;
 
-import java.util.List;
-
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.state.ChainPlayerDropBuffer;
 import club.heiqi.qz_miner.chain.state.ChainPlayerDropBuffer.FallbackTarget;
@@ -144,44 +142,33 @@ public final class ChainDropReleaseHelper {
             return false;
         }
 
-        List<ItemStack> drops = buffer.drain();
-        MyMod.LOG.debug("[ChainDropCollector] Releasing {} buffered drop stack(s) for player {} reason={} at ({}, {}, {})",
-            Integer.valueOf(drops.size()), playerIdentity, reason, Double.valueOf(x), Double.valueOf(y), Double.valueOf(z));
-        for (int i = 0; i < drops.size(); i++) {
-            ItemStack itemStack = drops.get(i);
-            try {
-                EntityItem entityItem = new EntityItem(world, x, y, z, itemStack);
-                // forceSpawn=true 允许在未加载区块中尝试生成；拒绝或异常时回填当前项及剩余掉落。
-                entityItem.forceSpawn = true;
-                if (!world.spawnEntityInWorld(entityItem)) {
-                    restoreUnreleasedDrops(buffer, drops, i);
-                    // 记录区块坐标、实体规模与世界侧性，供生成拒绝诊断。
-                    int chunkX = (int) Math.floor(x / 16.0);
-                    int chunkZ = (int) Math.floor(z / 16.0);
-                    MyMod.LOG.debug("[ChainDropCollector] Failed to spawn buffered drop stack for player {} reason={} restoredDrops={} chunkExists=({},{}) loadedEntityList.size()={} world.isRemote={} at=({},{},{})",
-                        playerIdentity, reason, Integer.valueOf(drops.size() - i),
-                        Integer.valueOf(chunkX), Integer.valueOf(chunkZ),
-                        Integer.valueOf(world.loadedEntityList.size()), Boolean.valueOf(world.isRemote),
-                        Double.valueOf(x), Double.valueOf(y), Double.valueOf(z));
-                    return false;
-                }
-            } catch (RuntimeException e) {
-                restoreUnreleasedDrops(buffer, drops, i);
-                MyMod.LOG.warn("[ChainDropCollector] Exception while spawning buffered drop stack for player {} reason={} restoredDrops={}",
-                    playerIdentity, reason, Integer.valueOf(drops.size() - i), e);
-                return false;
+        try {
+            boolean released = buffer.releaseTo(stack -> spawnAt(world, x, y, z, stack));
+            if (!released) {
+                MyMod.LOG.debug("[ChainDropCollector] 玩家 {} 的掉落尚未交付，原因={} 剩余组数={} 位置=({}, {}, {})",
+                    playerIdentity, reason, buffer.size(), x, y, z);
             }
+            return released;
+        } catch (RuntimeException | LinkageError failure) {
+            MyMod.LOG.warn("[ChainDropCollector] 玩家 {} 的掉落生成异常，原因={} 剩余组数={}",
+                playerIdentity, reason, buffer.size(), failure);
+            return false;
         }
-        return true;
     }
 
-    private static void restoreUnreleasedDrops(ChainPlayerDropBuffer buffer, List<ItemStack> drops, int startIndex) {
-        if (buffer == null || drops == null) {
-            return;
-        }
-
-        for (int i = Math.max(0, startIndex); i < drops.size(); i++) {
-            buffer.add(drops.get(i));
+    private static boolean spawnAt(World world, double x, double y, double z, ItemStack stack) {
+        EntityItem entity = new EntityItem(world, x, y, z, stack);
+        // 玩家离线时，备用位置所在的区块可能尚未加载。
+        entity.forceSpawn = true;
+        try {
+            return world.spawnEntityInWorld(entity);
+        } catch (RuntimeException | LinkageError failure) {
+            // Forge 1.7.10 在实体入表后才通知监听器。通知抛错时，已由世界接管的那一栈不能重投。
+            if (!entity.addedToChunk || !world.loadedEntityList.contains(entity)) {
+                throw failure;
+            }
+            MyMod.LOG.warn("[ChainDropCollector] 掉落实体已加入世界，后续通知异常", failure);
+            return true;
         }
     }
 

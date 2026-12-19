@@ -2,6 +2,7 @@ package club.heiqi.qz_miner.chain.state;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 import net.minecraft.item.ItemStack;
 
@@ -13,6 +14,7 @@ import net.minecraft.item.ItemStack;
 public final class ChainPlayerDropBuffer {
 
     private final List<ItemStack> pendingDrops = new ArrayList<ItemStack>();
+    private int releasingStacks;
     private Integer fallbackDimension;
     private double fallbackX;
     private double fallbackY;
@@ -44,7 +46,8 @@ public final class ChainPlayerDropBuffer {
         }
 
         for (ItemStack existing : pendingDrops) {
-            if (existing.isItemEqual(drop)
+            if (existing.stackSize <= Integer.MAX_VALUE - drop.stackSize
+                && existing.isItemEqual(drop)
                 && ItemStack.areItemStackTagsEqual(existing, drop)) {
                 existing.stackSize += drop.stackSize;
                 return;
@@ -52,6 +55,57 @@ public final class ChainPlayerDropBuffer {
         }
 
         pendingDrops.add(drop.copy());
+    }
+
+    /**
+     * 逐栈交付当前批次。宿主回调可同步触发其他收获或玩家清理，期间保留资产归属并隔离新掉落。
+     *
+     * @param spawn 接受本次实体持有的独立物品栈，返回 true 表示已交付
+     * @return 当前批次是否已全部交付
+     */
+    public boolean releaseTo(Predicate<ItemStack> spawn) {
+        List<ItemStack> batch;
+        synchronized (this) {
+            if (releasingStacks != 0 || pendingDrops.isEmpty()) {
+                return false;
+            }
+            batch = drain();
+            releasingStacks = batch.size();
+        }
+
+        int index = 0;
+        try {
+            for (; index < batch.size(); index++) {
+                if (!releaseStack(batch.get(index), spawn)) {
+                    return false;
+                }
+            }
+            return true;
+        } finally {
+            synchronized (this) {
+                releasingStacks = 0;
+                if (index < batch.size()) {
+                    pendingDrops.addAll(0, batch.subList(index, batch.size()));
+                }
+            }
+        }
+    }
+
+    private static boolean releaseStack(ItemStack remaining, Predicate<ItemStack> spawn) {
+        // 1.7.10 的物品 NBT 用有符号 byte 写 Count，模组放宽堆叠上限也不能超出该范围。
+        int limit = remaining.stackSize == 1 || !remaining.isStackable()
+            ? 1 : Math.max(1, Math.min(Byte.MAX_VALUE, remaining.getMaxStackSize()));
+        while (remaining.stackSize > 0) {
+            int amount = Math.min(remaining.stackSize, limit);
+            ItemStack part = remaining.copy();
+            part.stackSize = amount;
+            // Forge 回调可以修改实体中的物品栈。只按交付前的数量扣减，拒绝或异常保留原余量。
+            if (!spawn.test(part)) {
+                return false;
+            }
+            remaining.stackSize -= amount;
+        }
+        return true;
     }
 
     /**
@@ -71,7 +125,7 @@ public final class ChainPlayerDropBuffer {
      * @return 掉落栈数量
      */
     public synchronized int size() {
-        return pendingDrops.size();
+        return releasingStacks + pendingDrops.size();
     }
 
     /**
@@ -107,7 +161,7 @@ public final class ChainPlayerDropBuffer {
      * @return 是否为空
      */
     public synchronized boolean isEmpty() {
-        return pendingDrops.isEmpty();
+        return releasingStacks == 0 && pendingDrops.isEmpty();
     }
 
     /**

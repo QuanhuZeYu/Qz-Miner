@@ -6,10 +6,12 @@ import club.heiqi.qz_miner.chain.state.ChainExecutionStatus;
 import club.heiqi.qz_miner.chain.state.ChainPlayerDropBuffer;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
 import cpw.mods.fml.common.FMLCommonHandler;
+import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
+import net.minecraft.item.ItemStack;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.world.BlockEvent;
 
@@ -27,7 +29,7 @@ public class ChainDropCollector {
         FMLCommonHandler.instance().bus().register(this);
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void onHarvestDrops(BlockEvent.HarvestDropsEvent event) {
         if (!(event.harvester instanceof EntityPlayerMP) || MyMod.chainStateService == null) {
             return;
@@ -44,14 +46,27 @@ public class ChainDropCollector {
         if (!executing && !seedArmed) {
             return;
         }
+        // Forge 在此事件返回后才检查方块掉落规则。禁掉落和恢复快照时由原路径处理。
+        if (event.drops.isEmpty() || event.world.isRemote || event.world.restoringBlockSnapshots
+            || !event.world.getGameRules().getGameRuleBooleanValue("doTileDrops")) {
+            return;
+        }
 
         ChainPlayerDropBuffer dropBuffer = playerState.getDropBuffer();
-        ChainDropReleaseHelper.rememberRespawnOrWorldSpawn(event.harvester, dropBuffer);
-        MyMod.LOG.debug("[ChainDropCollector] HarvestDropsEvent player={} status={} executing={} seedArmed={} rawDropStacks={} pendingBefore={}",
-            event.harvester.getUniqueID(), playerState.getExecutionStatus(), executing, seedArmed, event.drops.size(), dropBuffer.size());
-        dropBuffer.addAll(event.drops);
-        MyMod.LOG.debug("[ChainDropCollector] HarvestDropsEvent merged player={} pendingAfter={}",
-            event.harvester.getUniqueID(), dropBuffer.size());
+        // 验床会请求重生点附近的区块，每批首次收集时记录一次，实际降级时再查现场。
+        if (dropBuffer.isEmpty()) {
+            ChainDropReleaseHelper.rememberRespawnOrWorldSpawn(event.harvester, dropBuffer);
+        }
+        // 普通收获按原始栈逐次抽取，合并后才抽取会改变概率。精准采集由 Forge 直接发放。
+        if (event.isSilkTouching || event.dropChance >= 1.0F) {
+            dropBuffer.addAll(event.drops);
+        } else {
+            for (ItemStack drop : event.drops) {
+                if (event.world.rand.nextFloat() <= event.dropChance) {
+                    dropBuffer.add(drop);
+                }
+            }
+        }
         event.drops.clear();
     }
 
