@@ -1,0 +1,65 @@
+name: 准备矿工构建
+description: 安装构建工具并按消费仓坐标准备 UILib
+
+inputs:
+  uilib-repository:
+    description: 已准备的 UILib Maven URI
+    required: false
+    default: ''
+  prepare-baseline:
+    description: 允许按普通分支声明检出上游 Git 开发提交
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: 确认构建所需 JDK
+      id: jdks
+      shell: bash
+      run: |
+        set -euo pipefail
+        {
+          echo 'versions<<EOF'
+          printf '%s\n' 8 17 21 25
+          if [[ -f gradle/gradle-daemon-jvm.properties ]]; then
+            yq -pprops -oprops '.toolchainVersion' gradle/gradle-daemon-jvm.properties
+          fi
+          echo EOF
+        } >> "$GITHUB_OUTPUT"
+
+    - uses: actions/setup-java@v5
+      with:
+        java-version: ${{ steps.jdks.outputs.versions }}
+        distribution: zulu
+
+    - uses: gradle/actions/setup-gradle@v5
+      with:
+        build-scan-publish: true
+        build-scan-terms-of-use-url: https://gradle.com/terms-of-service
+        build-scan-terms-of-use-agree: 'yes'
+        validate-wrappers: true
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - name: 准备 UILib 开发基线或公开 Maven ZIP
+      shell: bash
+      env:
+        UILIB_REPOSITORY: ${{ inputs.uilib-repository }}
+        PREPARE_BASELINE: ${{ inputs.prepare-baseline }}
+      run: |
+        set -euo pipefail
+        if [[ -z "$UILIB_REPOSITORY" && "$PREPARE_BASELINE" == 'true' ]]; then
+          output=$(node tools/uilib-baseline.mjs --repository build/ci/baseline-maven)
+          printf '%s\n' "$output"
+          grep -q '^QZ_BASELINE_REPOSITORY=' <<< "$output"
+          UILIB_REPOSITORY=$(sed -n 's/^QZ_BASELINE_REPOSITORY=//p' <<< "$output" | tr -d '\r')
+        fi
+        if [[ -z "$UILIB_REPOSITORY" ]]; then
+          directory=$(python3 -X utf8 tools/release-maven.py uilib gradle.properties build/qz/releases)
+          test -d "$directory"
+          UILIB_REPOSITORY=$(node -p "require('node:url').pathToFileURL(process.argv[1]).href" "$directory")
+        fi
+        printf 'UILIB_REPOSITORY=%s\n' "$UILIB_REPOSITORY" >> "$GITHUB_ENV"

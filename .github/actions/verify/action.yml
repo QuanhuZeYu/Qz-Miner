@@ -1,195 +1,93 @@
-name: Verify
-description: 读取 Gradle 实际版本，预检正式发布并验证构建产物
+name: 验证矿工构建
+description: 读取 Git 派生版本，完整构建并核对安装清单和游戏包
 
 inputs:
   uilib-repository:
-    description: 包含属性声明的 UILib 未发布制品的 Maven URI
+    description: 已准备的 UILib Maven URI
     required: false
     default: ''
   prepare-baseline:
-    description: 普通 CI 按锁定 Git 提交准备 UILib Maven 仓
+    description: 普通分支可按锁定 Git 提交准备 UILib Maven 仓库
     required: false
     default: 'false'
   release-tag:
-    description: 正式发布目标 tag；提供时先执行 verifyReleaseVersion
+    description: 正式发布目标标签，提供时预检版本并停用开发基线
     required: false
     default: ''
 
 outputs:
   version:
     description: Gradle versionInfo 返回的实际构建版本
-    value: ${{ steps.build-version.outputs.version }}
+    value: ${{ steps.source.outputs.version }}
 
 runs:
   using: composite
   steps:
-
-    - name: Determine JDK versions
-      id: list-jdk-versions
-      shell: bash
-      run: |
-        (
-          echo 'java-versions<<EOF'
-          echo 8
-          echo 17
-          echo 21
-          echo 25
-          if [[ -f gradle/gradle-daemon-jvm.properties ]]; then
-            yq -pprops -oprops '.toolchainVersion' gradle/gradle-daemon-jvm.properties
-          fi
-          echo EOF
-        ) | tee -a "${GITHUB_OUTPUT}"
-
-    - name: Set up JDK versions
-      uses: actions/setup-java@v5
+    - uses: ./.github/actions/setup
       with:
-        java-version: ${{ steps.list-jdk-versions.outputs.java-versions }}
-        distribution: 'zulu'
+        uilib-repository: ${{ inputs.uilib-repository }}
+        prepare-baseline: ${{ inputs.prepare-baseline == 'true' && inputs.release-tag == '' && 'true' || 'false' }}
 
-    - name: Setup Gradle
-      uses: gradle/actions/setup-gradle@v5
-      with:
-        build-scan-publish: true
-        build-scan-terms-of-use-url: "https://gradle.com/terms-of-service"
-        build-scan-terms-of-use-agree: "yes"
-        validate-wrappers: true
-
-    - uses: actions/setup-node@v4
-      if: inputs.prepare-baseline == 'true' && inputs.uilib-repository == '' && inputs.release-tag == ''
-      with:
-        node-version: 22
-
-    - name: 配置明确的上游仓库
-      shell: bash
-      env:
-        UILIB_REPOSITORY: ${{ inputs.uilib-repository }}
-        PREPARE_BASELINE: ${{ inputs.prepare-baseline }}
-        RELEASE_TAG: ${{ inputs.release-tag }}
-      run: |
-        set -euo pipefail
-        if [[ -z "$UILIB_REPOSITORY" && "$PREPARE_BASELINE" == "true" && -z "$RELEASE_TAG" ]]; then
-          OUTPUT="$(node tools/uilib-baseline.mjs --repository build/ci/baseline-maven)"
-          printf '%s\n' "$OUTPUT"
-          grep -q '^QZ_BASELINE_REPOSITORY=' <<< "$OUTPUT"
-          UILIB_REPOSITORY="$(printf '%s\n' "$OUTPUT" | sed -n 's/^QZ_BASELINE_REPOSITORY=//p' | tr -d '\r')"
-        fi
-        if [[ -z "$UILIB_REPOSITORY" ]]; then
-          echo "请为 verify 提供 uilib-repository；普通分支的 Git 开发坐标可使用 prepare-baseline。" >&2
-          exit 1
-        fi
-        printf 'UILIB_REPOSITORY=%s\n' "$UILIB_REPOSITORY" >> "$GITHUB_ENV"
-
-    - name: Grant execute permission for gradlew
-      shell: bash
-      run: chmod +x gradlew
-
-    - name: 读取 Gradle 实际版本并预检发布
-      id: build-version
+    - name: 读取构建版本并预检发布
+      id: source
       shell: bash
       env:
         RELEASE_TAG: ${{ inputs.release-tag }}
       run: |
         set -euo pipefail
-        if [[ -n "${RELEASE_TAG}" ]]; then
-          ./gradlew --console=plain --stacktrace verifyReleaseVersion "-PreleaseTag=${RELEASE_TAG}"
+        tasks=(versionInfo)
+        if [[ -n "$RELEASE_TAG" ]]; then
+          tasks+=(verifyReleaseVersion "-PreleaseTag=$RELEASE_TAG")
         fi
-        GIT_VERSION="$(./gradlew --console=plain --quiet versionInfo | sed -n 's/^QZ_VERSION=//p')"
-        test -n "${GIT_VERSION}"
-        printf 'GIT_VERSION=%s\n' "${GIT_VERSION}" >> "${GITHUB_ENV}"
-        printf 'version=%s\n' "${GIT_VERSION}" >> "${GITHUB_OUTPUT}"
-        printf '构建版本：%s\n' "${GIT_VERSION}"
+        version=$(./gradlew --console=plain --quiet "${tasks[@]}" | sed -n 's/^QZ_VERSION=//p')
+        test -n "$version"
+        printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+        printf '构建版本：%s\n' "$version"
 
-    - name: Setup the workspace
-      shell: bash
-      run: ./gradlew --build-cache --info --stacktrace setupCIWorkspace
-
-    - name: Run tests
-      shell: bash
-      run: ./gradlew --build-cache --info --stacktrace test
-
-    - name: Run checks
-      shell: bash
-      run: ./gradlew --build-cache --info --stacktrace check
-
-    - name: Build the mod
-      shell: bash
-      run: ./gradlew --build-cache --info --stacktrace build
-
-    - name: 校验 Git 派生版本与生成源码和主 JAR
+    - name: 准备开发环境并完整构建
       shell: bash
       run: |
-        python3 <<'PY'
+        set -euo pipefail
+        ./gradlew --build-cache --stacktrace setupCIWorkspace
+        ./gradlew --build-cache --stacktrace build installManifest
+
+    - name: 核对正式混淆包、安装清单与 Java 8 运行要求
+      shell: bash
+      env:
+        VERSION: ${{ steps.source.outputs.version }}
+      run: |
+        python3 -X utf8 <<'PY'
+        import hashlib
         import json
         import os
-        import re
-        import struct
-        import zipfile
         from pathlib import Path
+        from zipfile import ZipFile
 
-        expected = os.environ["GIT_VERSION"]
-        declaration = re.compile(
-            r'^\s*public\s+static\s+final\s+String\s+VERSION\s*=\s*"([^"]+)"\s*;\s*$',
-            re.MULTILINE,
-        )
+        version = os.environ['VERSION']
+        manifest = json.loads(Path('build/install-manifest.json').read_text(encoding='utf-8'))
+        if manifest['component'] != 'miner' or manifest['version'] != version or len(manifest['files']) != 1:
+            raise SystemExit('安装清单与构建版本不符')
+        game = manifest['files'][0]
+        expected = Path('build/libs') / f'qz_miner-{version}.jar'
+        if game['name'] != expected.name or Path(game['source']).resolve() != expected.resolve():
+            raise SystemExit('安装清单未指向本次正式混淆包')
+        with expected.open('rb') as binary:
+            if hashlib.file_digest(binary, 'sha256').hexdigest() != game['sha256']:
+                raise SystemExit('正式混淆包与安装清单摘要不符')
 
-        generated = []
-        for path in sorted(Path("build").rglob("Tags.java")):
-            values = declaration.findall(path.read_text(encoding="utf-8"))
-            generated.extend((path, value) for value in values)
-        if not generated:
-            raise SystemExit("generated Tags.VERSION declaration not found")
-        wrong = [(str(path), value) for path, value in generated if value != expected]
-        if wrong:
-            raise SystemExit(f"generated Tags.VERSION mismatch: {wrong!r}; expected {expected!r}")
-
-        jars = sorted(Path("build/libs").glob("*.jar"))
-        main_jars = [
-            path for path in jars
-            if path.name.endswith(f"-{expected}.jar")
-        ]
-        if len(main_jars) != 1:
-            raise SystemExit(f"expected one main JAR, found {[str(path) for path in main_jars]!r}")
-
-        with zipfile.ZipFile(main_jars[0]) as archive:
-            class_bytes = archive.read("club/heiqi/qz_miner/Tags.class")
-            metadata = json.loads(archive.read("mcmod.info"))["modList"]
-            if len(metadata) != 1 or metadata[0]["version"] != expected:
-                raise SystemExit("main JAR mcmod.info version mismatch")
-            names = archive.namelist()
-            if any(name.startswith("club/heiqi/uilib/") for name in names):
-                raise SystemExit("UILib must be installed independently, not embedded in Miner")
-            for name in names:
-                if name.startswith("club/heiqi/qz_miner/") and name.endswith(".class"):
-                    header = archive.read(name)[:8]
-                    if struct.unpack_from(">H", header, 6)[0] != 52:
-                        raise SystemExit(f"non-Java8 mod class: {name}")
-        if class_bytes[:4] != b"\xca\xfe\xba\xbe":
-            raise SystemExit("generated Tags.class has an invalid classfile header")
-
-        constants = []
-        offset = 8
-        constant_count = struct.unpack_from(">H", class_bytes, offset)[0]
-        offset += 2
-        index = 1
-        fixed_width = {3: 4, 4: 4, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4,
-                       12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
-        while index < constant_count:
-            tag = class_bytes[offset]
-            offset += 1
-            if tag == 1:
-                length = struct.unpack_from(">H", class_bytes, offset)[0]
-                offset += 2
-                constants.append(class_bytes[offset:offset + length].decode("utf-8"))
-                offset += length
-            elif tag in (5, 6):
-                offset += 8
-                index += 1
-            elif tag in fixed_width:
-                offset += fixed_width[tag]
-            else:
-                raise SystemExit(f"unsupported constant-pool tag {tag}")
-            index += 1
-        if expected not in constants:
-            raise SystemExit(f"main JAR Tags.class does not contain exact version {expected!r}")
-        print(f"版本校验通过：{expected}")
+        with ZipFile(expected) as archive:
+            mods = json.loads(archive.read('mcmod.info'))['modList']
+            if len(mods) != 1 or mods[0]['modid'] != 'qz_miner' or mods[0]['version'] != version:
+                raise SystemExit('游戏包模组身份或版本不符')
+            if not archive.read('LICENSE').strip():
+                raise SystemExit('游戏包缺少许可文本')
+            for name in archive.namelist():
+                if name.startswith('club/heiqi/uilib/'):
+                    raise SystemExit('UILib 需要独立安装')
+                if name.startswith('club/heiqi/qz_miner/') and name.endswith('.class'):
+                    with archive.open(name) as stream:
+                        header = stream.read(8)
+                    if header[:4] != b'\xca\xfe\xba\xbe' or int.from_bytes(header[6:8], 'big') != 52:
+                        raise SystemExit(f'游戏包包含不兼容 Java 8 的类：{name}')
+        print(f"{game['name']}  SHA256 {game['sha256']}")
         PY

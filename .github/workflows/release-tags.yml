@@ -1,123 +1,188 @@
-# 手动发布入口复用 GitHub 已注册的路径，workflow_dispatch 校验目标 tag 与确认短语。
-
-name: Release
+name: 矿工发布
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 目标 release tag，如 5.3.4
+        description: 已存在的附注标签，如 5.6.0
         required: true
         type: string
       confirmation:
-        description: 键入 `PUBLISH <tag>` 确认发布
+        description: 输入 PUBLISH <tag> 确认发布
         required: true
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+  GRADLE_OPTS: -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000
 
 jobs:
-  release:
-    name: Build and publish ${{ inputs.tag }}
+  build:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
-      TAG: ${{ inputs.tag }}
-      SNAPSHOT: ${{ endsWith(inputs.tag, '-snapshot') }}
-      PRERELEASE: ${{ endsWith(inputs.tag, '-pre') }}
-      MAVEN_PUBLISHING_URL: ${{ vars.MAVEN_PUBLISHING_URL || 'https://nexus.gtnewhorizons.com/repository/releases/' }}
-      GH_TOKEN: ${{ github.token }}
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      tag-object: ${{ steps.source.outputs.tag-object }}
+      version: ${{ steps.verify.outputs.version }}
+      artifact: ${{ steps.source.outputs.artifact }}
+      checksums: ${{ steps.assets.outputs.checksums }}
     steps:
-      - name: 校验确认短语
-        shell: bash
+      - name: 校验标签格式和确认短语
         env:
           CONFIRMATION: ${{ inputs.confirmation }}
         run: |
           set -euo pipefail
-          test "${CONFIRMATION}" = "PUBLISH ${TAG}"
+          [[ "$TAG" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-(alpha|beta|rc)[.-]?[0-9]+)?$ ]]
+          test "$CONFIRMATION" = "PUBLISH $TAG"
 
-      - name: Checkout 指定 tag 的不可变代码
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
         with:
           ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
           submodules: recursive
+          persist-credentials: false
 
-      - name: 校验发布说明
-        shell: bash
-        run: test -s ".changelogs/${TAG}.md"
+      - name: 绑定本次构建的附注标签和提交
+        id: source
+        run: |
+          set -euo pipefail
+          ref="refs/tags/$TAG"
+          test "$(git cat-file -t "$ref")" = tag
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$ref^{commit}")"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag-object=$(git rev-parse "$ref")" >> "$GITHUB_OUTPUT"
+          echo "artifact=miner-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
-      - name: Verify
+      - name: 预检版本并完整构建
+        id: verify
         uses: ./.github/actions/verify
         with:
           release-tag: ${{ inputs.tag }}
           uilib-repository: ${{ vars.UILIB_REPOSITORY }}
-        env:
-          GRADLE_OPTS: -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000
 
-      - name: 检出本次工作流的静态发布说明
+      - name: 冻结安装清单对应的游戏包及两个开发附件
+        id: assets
+        env:
+          VERSION: ${{ steps.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$VERSION" = "$TAG"
+          test -z "$(git status --porcelain=v1 --untracked-files=normal)"
+          cd build/libs
+          base="qz_miner-$TAG"
+          test -s "$base-dev.jar"
+          test -s "$base-sources.jar"
+          sha256sum "$base.jar" "$base-dev.jar" "$base-sources.jar" > SHA256SUMS
+          echo "checksums=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.source.outputs.artifact }}
+          path: |
+            build/libs/qz_miner-${{ inputs.tag }}.jar
+            build/libs/qz_miner-${{ inputs.tag }}-dev.jar
+            build/libs/qz_miner-${{ inputs.tag }}-sources.jar
+            build/libs/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: 检出工作流提交的发布工具与说明
         uses: actions/checkout@v5
         with:
           ref: ${{ github.workflow_sha }}
-          path: build/release-notes
-          sparse-checkout: .changelogs
+          sparse-checkout: |
+            /tools/release.mjs
+            /.changelogs/
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      # 发布正文使用静态 changelog，按条目记录更新与升级说明；构建证据留在 Actions。
-      - name: 读取静态发布说明
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -s "build/release-notes/.changelogs/${TAG}.md"
-          compgen -G 'build/libs/*.jar' > /dev/null
-          cp "build/release-notes/.changelogs/${TAG}.md" "${RUNNER_TEMP}/qz-miner-release-notes.md"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: dist
 
-      - name: 创建或更新 Release
-        shell: bash
-        run: |
-          set -euo pipefail
-          PRERELEASE_FLAG=""
-          if [[ "${SNAPSHOT}" == "true" ]]; then
-            PRERELEASE_FLAG="--prerelease"
-          fi
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" ./build/libs/*.jar --repo "${GITHUB_REPOSITORY}" --clobber
-          else
-            gh release create "${TAG}" --title "${TAG}" ${PRERELEASE_FLAG} ./build/libs/*.jar
-          fi
-          gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --notes-file "${RUNNER_TEMP}/qz-miner-release-notes.md"
-
-      - name: 校验 Release 资产齐全
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets,isDraft > "${RUNNER_TEMP}/qz-miner-release-state.json"
-          python3 <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          state = json.loads((Path(os.environ["RUNNER_TEMP"]) / "qz-miner-release-state.json").read_text(encoding="utf-8"))
-          assets = [a for a in state["assets"] if a.get("state") == "uploaded"]
-          if not assets:
-              raise SystemExit("release has no uploaded assets")
-          if state["isDraft"]:
-              raise SystemExit("release is still a draft")
-          for asset in sorted(assets, key=lambda a: a["name"]):
-              print(f"{asset['name']} ({asset.get('size')} bytes)")
-          PY
-
-      - name: Publish to Maven / Modrinth / CurseForge
-        # 三个渠道合并为一次 Gradle 调用；--continue 保证单渠道失败不阻断其它渠道。
-        if: ${{ env.SNAPSHOT != 'true' && env.PRERELEASE != 'true' }}
-        continue-on-error: true
-        shell: bash
+      - name: 核对构建摘要、远端标签和 GitHub 附件
         env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          TAG_OBJECT: ${{ needs.build.outputs.tag-object }}
+          VERSION: ${{ needs.build.outputs.version }}
+          CHECKSUMS: ${{ needs.build.outputs.checksums }}
+        run: |
+          set -euo pipefail
+          echo "$CHECKSUMS  dist/SHA256SUMS" | sha256sum --strict --check -
+          (cd dist && sha256sum --strict --check SHA256SUMS)
+          node tools/release.mjs --repo "$GITHUB_REPOSITORY" --tag "$TAG" \
+            --version "$VERSION" --title "Qz-Miner $TAG" --commit "$COMMIT" --tag-object "$TAG_OBJECT" \
+            --changelog ".changelogs/$TAG.md" --asset "dist/qz_miner-$TAG.jar" \
+            --asset "dist/qz_miner-$TAG-dev.jar" --asset "dist/qz_miner-$TAG-sources.jar"
+
+  channels:
+    needs: [build, publish]
+    if: ${{ !contains(inputs.tag, '-') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          uilib-repository: ${{ vars.UILIB_REPOSITORY }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: build/libs
+
+      - name: 复核渠道使用的标签和构建产物
+        env:
+          TAG_OBJECT: ${{ needs.build.outputs.tag-object }}
+          CHECKSUMS: ${{ needs.build.outputs.checksums }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          ref="refs/tags/$TAG"
+          test "$(git rev-parse "$ref")" = "$TAG_OBJECT"
+          test "$(git rev-parse "$ref^{commit}")" = "$(git rev-parse HEAD)"
+          git show "$WORKFLOW_SHA:.changelogs/$TAG.md" > "$RUNNER_TEMP/miner-notes.md"
+          ./gradlew --stacktrace verifyReleaseVersion "-PreleaseTag=$TAG"
+          echo "$CHECKSUMS  build/libs/SHA256SUMS" | sha256sum --strict --check -
+          (cd build/libs && sha256sum --strict --check SHA256SUMS)
+
+      - name: 将同一组制品交给 Maven、Modrinth 和 CurseForge
+        id: channels
+        continue-on-error: true
+        env:
+          MAVEN_PUBLISHING_URL: ${{ vars.MAVEN_PUBLISHING_URL || 'https://nexus.gtnewhorizons.com/repository/releases/' }}
           MAVEN_USER: ${{ secrets.MAVEN_USER }}
           MAVEN_PASSWORD: ${{ secrets.MAVEN_PASSWORD }}
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+          CHANGELOG_FILE: ${{ runner.temp }}/miner-notes.md
         run: |
-          ./gradlew --continue --build-cache --info --stacktrace \
-            -PmavenPublishUrl="${MAVEN_PUBLISHING_URL}" assemble publish -x test
+          ./gradlew --continue --stacktrace "-PreleaseTag=$TAG" "-PmavenPublishUrl=$MAVEN_PUBLISHING_URL" \
+            publish -x test -x jar -x reobfJar -x sourcesJar
+
+      - name: 记录附加渠道执行结果
+        env:
+          RESULT: ${{ steps.channels.outcome }}
+        run: echo "附加渠道 Gradle publish 执行结果为 $RESULT，具体渠道见任务日志。" >> "$GITHUB_STEP_SUMMARY"
