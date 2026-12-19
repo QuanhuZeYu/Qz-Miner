@@ -428,7 +428,7 @@ public class ChainPlayerState extends AbstractChainModeState {
     }
 
     /**
-     * 累加 world-tick 掉落释放连续失败计数并返回累加后的值。
+     * 累加服务端 tick 掉落释放连续失败计数并返回累加后的值。
      *
      * <p>所有释放位置都失败后累加，仅用于重试与诊断；计数在 int 上界饱和。</p>
      *
@@ -440,7 +440,7 @@ public class ChainPlayerState extends AbstractChainModeState {
     }
 
     /**
-     * 重置 world-tick 掉落释放连续失败计数为 0。
+     * 重置服务端 tick 掉落释放连续失败计数为 0。
      *
      * <p>释放成功任一级降级后调用；{@link #clearRuntimeState(String)} 生命周期收口时也调用（守生命周期收口）。</p>
      */

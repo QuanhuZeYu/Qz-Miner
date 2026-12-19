@@ -14,6 +14,7 @@ import club.heiqi.qz_miner.chain.eventbus.ChainTickSource;
 import club.heiqi.qz_miner.chain.mode.ChainMode;
 import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.selection.CuboidSelection;
+import club.heiqi.qz_miner.chain.state.ChainPlayerDropBuffer.Delivery;
 import club.heiqi.qz_miner.event.EventListener;
 import club.heiqi.qz_miner.event.PlayerStateEvent;
 import club.heiqi.qz_miner.event.QzEvents;
@@ -90,13 +91,13 @@ public final class ChainStateService {
 
         GregTechCableSessionState.clear(playerUUID);
 
-        flushPlayerDrops(state, player, reason);
-
         if (removeState) {
+            flushPlayerDrops(state, player, reason);
             retirePlayerState(state, reason);
             return;
         }
 
+        // 重生、克隆和换维度仍保留同一资产归属，交给服务端 tick 按新位置继续发放。
         state.clearRuntimeState(reason);
         CuboidSelection clearedSelection = state.clearCuboidSelection();
         if (player instanceof EntityPlayerMP && MyMod.networkMain != null) {
@@ -155,7 +156,7 @@ public final class ChainStateService {
             for (ChainPlayerDropBuffer buffer : buffers) {
                 if (buffer.isEmpty()) continue;
                 try {
-                    ChainDropReleaseHelper.releaseAtPlayer(player, buffer, "operator-recover-suspended-drops");
+                    ChainDropReleaseHelper.IMMEDIATE.releaseAtPlayer(player, buffer, "operator-recover-suspended-drops");
                 } catch (RuntimeException e) {
                     MyMod.LOG.warn("[ChainState] Suspended drop recovery failed for player {}, keeping pending assets",
                             playerUUID, e);
@@ -304,19 +305,12 @@ public final class ChainStateService {
                 playerSnapshot = MyMod.playerManager.getPlayer(state.getPlayerUUID());
             }
 
-            if (playerSnapshot instanceof EntityPlayerMP
-                && ChainDropReleaseHelper.releaseAtPlayer((EntityPlayerMP) playerSnapshot, state.getDropBuffer(), reason)) {
+            Delivery result = ChainDropReleaseHelper.IMMEDIATE.releasePending(
+                playerSnapshot, state.getDropBuffer(), state.getPlayerUUID().toString(), reason);
+            if (result == Delivery.COMPLETE) {
                 return;
             }
-            if (playerSnapshot != null
-                && ChainDropReleaseHelper.releaseAtRespawnOrWorldSpawn(playerSnapshot, state.getDropBuffer(), reason)) {
-                return;
-            }
-            if (ChainDropReleaseHelper.releaseAtRememberedTarget(
-                    state.getDropBuffer(), state.getPlayerUUID().toString(), reason)) {
-                return;
-            }
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | LinkageError e) {
             MyMod.LOG.warn("[ChainState] Drop release failed for player {} reason={}, keeping pending assets",
                     state.getPlayerUUID(), reason, e);
         }

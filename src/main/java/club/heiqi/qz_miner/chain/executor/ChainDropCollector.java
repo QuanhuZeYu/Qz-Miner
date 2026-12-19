@@ -1,10 +1,18 @@
 package club.heiqi.qz_miner.chain.executor;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
 import club.heiqi.qz_miner.MyMod;
+import club.heiqi.qz_miner.chain.ChainPlayerOrder;
 import club.heiqi.qz_miner.chain.eventbus.ChainTickSource;
 import club.heiqi.qz_miner.chain.state.ChainExecutionStatus;
 import club.heiqi.qz_miner.chain.state.ChainPlayerDropBuffer;
+import club.heiqi.qz_miner.chain.state.ChainPlayerDropBuffer.Delivery;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
+import club.heiqi.qz_miner.parallel.ParallelTickStage;
+import club.heiqi.qz_miner.parallel.TickTimeBudget;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
@@ -23,6 +31,8 @@ public class ChainDropCollector {
     /** 达阈值后延后重试并输出摘要，未交付资产继续保留。 */
     private static final int DROP_RELEASE_FAST_RETRIES = 100;
     private static final long DROP_RELEASE_RETRY_INTERVAL_TICKS = 100L;
+
+    private UUID lastServedPlayer;
 
     public ChainDropCollector() {
         MinecraftForge.EVENT_BUS.register(this);
@@ -71,66 +81,83 @@ public class ChainDropCollector {
     }
 
     @SubscribeEvent
-    public void onWorldTick(TickEvent.WorldTickEvent event) {
-        if (event.phase != TickEvent.Phase.START
-            || event.world == null
-            || event.world.isRemote
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END
             || MyMod.chainStateService == null
             || MyMod.playerManager == null) {
             return;
         }
 
         long serverTick = Math.max(0L, ChainTickSource.currentServerTick());
-        for (ChainPlayerState playerState : MyMod.chainStateService.getPlayerStates()) {
-            ChainPlayerDropBuffer dropBuffer = playerState.getDropBuffer();
-            if (dropBuffer.isEmpty()) {
-                MyMod.chainStateService.removeDeliveredDropOwner(playerState);
-                continue;
+        List<ChainPlayerState> ready = null;
+        for (ChainPlayerState state : MyMod.chainStateService.getPlayerStates()) {
+            if (state.getDropBuffer().isEmpty()) {
+                MyMod.chainStateService.removeDeliveredDropOwner(state);
+            } else if (readyToRelease(state, serverTick)) {
+                if (ready == null) {
+                    ready = new ArrayList<>();
+                }
+                ready.add(state);
             }
-            if (playerState.getExecutionStatus() != ChainExecutionStatus.IDLE
-                    || !playerState.isDropReleaseReady(serverTick)) {
-                continue;
-            }
+        }
+        if (ready == null) {
+            return;
+        }
 
-            // 按服务端 tick 统一重试，各维度共用一次尝试机会。
-            playerState.deferDropReleaseUntil(serverTick + 1L);
-            EntityPlayer player = MyMod.playerManager.getPlayer(playerState.getPlayerUUID());
-            boolean released = false;
-            try {
-                released = releaseDrops(player, playerState);
-            } catch (RuntimeException e) {
-                MyMod.LOG.debug("[ChainDropCollector] Drop release context failed for player {}, keeping pending assets",
-                        playerState.getPlayerUUID(), e);
-            }
-            if (released) {
-                playerState.resetDropReleaseFailure();
-                MyMod.chainStateService.removeDeliveredDropOwner(playerState);
+        ChainPlayerOrder.startAfter(ready, ChainPlayerState::getPlayerUUID, lastServedPlayer);
+        ChainDropReleaseHelper helper = serverTickDelivery();
+        for (ChainPlayerState state : ready) {
+            // 前一名玩家的 Forge 回调可能让下一名玩家重连或重新开始挖掘。
+            if (MyMod.chainStateService.getPlayerState(state.getPlayerUUID()) != state
+                || state.getDropBuffer().isEmpty() || !readyToRelease(state, serverTick)) {
                 continue;
             }
-
-            int failures = playerState.incrementDropReleaseFailure();
-            if (failures >= DROP_RELEASE_FAST_RETRIES) {
-                playerState.deferDropReleaseUntil(serverTick + DROP_RELEASE_RETRY_INTERVAL_TICKS);
-            }
-            if (failures == 1 || failures >= DROP_RELEASE_FAST_RETRIES) {
-                MyMod.LOG.warn("[ChainDropCollector] Keeping {} pending drop stack(s) for player {} after {} failed release attempt(s)",
-                        dropBuffer.size(), playerState.getPlayerUUID(), failures);
+            releaseDrops(state, helper, serverTick);
+            lastServedPlayer = state.getPlayerUUID();
+            // 整个服务端窗口至少尝试一栈。预算耗尽后，下个 tick 从后继玩家开始。
+            if (!helper.hasTimeLeft()) {
+                break;
             }
         }
     }
 
-    /** 当前位置、重生/出生点、已记忆位置依次尝试；未生成部分由 helper 回填原 buffer。 */
-    private boolean releaseDrops(EntityPlayer player, ChainPlayerState state) {
-        ChainPlayerDropBuffer buffer = state.getDropBuffer();
-        if (player instanceof EntityPlayerMP
-                && ChainDropReleaseHelper.releaseAtPlayer((EntityPlayerMP) player, buffer, "world-tick")) {
-            return true;
+    private static boolean readyToRelease(ChainPlayerState state, long serverTick) {
+        return state.getExecutionStatus() == ChainExecutionStatus.IDLE && state.isDropReleaseReady(serverTick);
+    }
+
+    private static void releaseDrops(ChainPlayerState state, ChainDropReleaseHelper helper, long serverTick) {
+        state.deferDropReleaseUntil(serverTick + 1L);
+        UUID playerId = state.getPlayerUUID();
+        Delivery result = Delivery.REJECTED;
+        try {
+            EntityPlayer player = MyMod.playerManager.getPlayer(playerId);
+            result = helper.releasePending(player, state.getDropBuffer(), playerId.toString(), "server-tick");
+        } catch (RuntimeException | LinkageError failure) {
+            MyMod.LOG.debug("[ChainDropCollector] 玩家 {} 的掉落释放上下文异常，保留未交付部分", playerId, failure);
         }
-        if (player != null
-                && ChainDropReleaseHelper.releaseAtRespawnOrWorldSpawn(player, buffer, "world-tick-respawn")) {
-            return true;
+        if (result != Delivery.REJECTED) {
+            state.resetDropReleaseFailure();
+            if (result == Delivery.DEFERRED) {
+                state.deferDropReleaseUntil(serverTick + 1L);
+            } else {
+                MyMod.chainStateService.removeDeliveredDropOwner(state);
+            }
+            return;
         }
-        return ChainDropReleaseHelper.releaseAtRememberedTarget(
-                buffer, state.getPlayerUUID().toString(), "world-tick-remembered");
+
+        int failures = state.incrementDropReleaseFailure();
+        if (failures >= DROP_RELEASE_FAST_RETRIES) {
+            state.deferDropReleaseUntil(serverTick + DROP_RELEASE_RETRY_INTERVAL_TICKS);
+        }
+        if (failures == 1 || failures >= DROP_RELEASE_FAST_RETRIES) {
+            MyMod.LOG.warn("[ChainDropCollector] 玩家 {} 的掉落连续 {} 次交付失败，仍保留 {} 组",
+                playerId, failures, state.getDropBuffer().size());
+        }
+    }
+
+    private static ChainDropReleaseHelper serverTickDelivery() {
+        TickTimeBudget budget = MyMod.parallelTickExecutor == null ? null
+            : MyMod.parallelTickExecutor.currentTimeBudget(ParallelTickStage.SERVER_POST);
+        return budget == null ? ChainDropReleaseHelper.IMMEDIATE : new ChainDropReleaseHelper(budget::hasTimeLeft);
     }
 }

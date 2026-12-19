@@ -2,6 +2,7 @@ package club.heiqi.qz_miner.chain.state;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 import net.minecraft.item.ItemStack;
@@ -13,7 +14,13 @@ import net.minecraft.item.ItemStack;
  */
 public final class ChainPlayerDropBuffer {
 
-    private final List<ItemStack> pendingDrops = new ArrayList<ItemStack>();
+    public enum Delivery {
+        COMPLETE,
+        DEFERRED,
+        REJECTED
+    }
+
+    private List<ItemStack> pendingDrops = new ArrayList<>();
     private int releasingStacks;
     private Integer fallbackDimension;
     private double fallbackX;
@@ -61,51 +68,66 @@ public final class ChainPlayerDropBuffer {
      * 逐栈交付当前批次。宿主回调可同步触发其他收获或玩家清理，期间保留资产归属并隔离新掉落。
      *
      * @param spawn 接受本次实体持有的独立物品栈，返回 true 表示已交付
-     * @return 当前批次是否已全部交付
+     * @param hasTimeLeft 一栈入世后再检查本刻预算，已开始的实体生成不可中断
+     * @return 当前批次完成、预算延期或宿主拒绝
      */
-    public boolean releaseTo(Predicate<ItemStack> spawn) {
+    public Delivery releaseTo(Predicate<ItemStack> spawn, BooleanSupplier hasTimeLeft) {
         List<ItemStack> batch;
         synchronized (this) {
             if (releasingStacks != 0 || pendingDrops.isEmpty()) {
-                return false;
+                return Delivery.REJECTED;
             }
             batch = drain();
             releasingStacks = batch.size();
         }
 
         int index = 0;
+        boolean progressed = false;
         try {
             for (; index < batch.size(); index++) {
-                if (!releaseStack(batch.get(index), spawn)) {
-                    return false;
+                ItemStack remaining = batch.get(index);
+                int limit = stackLimit(remaining);
+                while (remaining.stackSize > 0) {
+                    // 首栈由服务端调度器放行，后续每栈在生成前核对共享预算。
+                    if (progressed && !hasTimeLeft.getAsBoolean()) {
+                        return Delivery.DEFERRED;
+                    }
+                    int amount = Math.min(remaining.stackSize, limit);
+                    ItemStack part = remaining.copy();
+                    part.stackSize = amount;
+                    // Forge 回调可以修改实体中的物品栈。只按交付前的数量扣减。
+                    if (!spawn.test(part)) {
+                        return Delivery.REJECTED;
+                    }
+                    remaining.stackSize -= amount;
+                    progressed = true;
                 }
             }
-            return true;
+            return Delivery.COMPLETE;
         } finally {
-            synchronized (this) {
-                releasingStacks = 0;
-                if (index < batch.size()) {
-                    pendingDrops.addAll(0, batch.subList(index, batch.size()));
-                }
-            }
+            finishBatch(batch, index);
         }
     }
 
-    private static boolean releaseStack(ItemStack remaining, Predicate<ItemStack> spawn) {
-        // 1.7.10 的物品 NBT 用有符号 byte 写 Count，模组放宽堆叠上限也不能超出该范围。
-        int limit = remaining.stackSize == 1 || !remaining.isStackable()
-            ? 1 : Math.max(1, Math.min(Byte.MAX_VALUE, remaining.getMaxStackSize()));
-        while (remaining.stackSize > 0) {
-            int amount = Math.min(remaining.stackSize, limit);
-            ItemStack part = remaining.copy();
-            part.stackSize = amount;
-            // Forge 回调可以修改实体中的物品栈。只按交付前的数量扣减，拒绝或异常保留原余量。
-            if (!spawn.test(part)) {
-                return false;
-            }
-            remaining.stackSize -= amount;
+    private synchronized void finishBatch(List<ItemStack> batch, int index) {
+        releasingStacks = 0;
+        if (index == batch.size()) {
+            return;
         }
-        return true;
+        // 同步回调刚收集的掉落排在未交付的旧批次之后。
+        if (index > 0) {
+            batch.subList(0, index).clear();
+        }
+        if (!pendingDrops.isEmpty()) {
+            batch.addAll(pendingDrops);
+        }
+        pendingDrops = batch;
+    }
+
+    private static int stackLimit(ItemStack stack) {
+        // 1.7.10 的物品 NBT 用有符号 byte 写 Count，模组放宽堆叠上限也不能超出该范围。
+        return stack.stackSize == 1 || !stack.isStackable()
+            ? 1 : Math.max(1, Math.min(Byte.MAX_VALUE, stack.getMaxStackSize()));
     }
 
     /**
@@ -114,9 +136,9 @@ public final class ChainPlayerDropBuffer {
      * @return 掉落快照
      */
     public synchronized List<ItemStack> drain() {
-        List<ItemStack> snapshot = new ArrayList<ItemStack>(pendingDrops);
-        pendingDrops.clear();
-        return snapshot;
+        List<ItemStack> batch = pendingDrops;
+        pendingDrops = new ArrayList<>();
+        return batch;
     }
 
     /**

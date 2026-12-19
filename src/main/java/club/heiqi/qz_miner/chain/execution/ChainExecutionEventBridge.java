@@ -1,8 +1,6 @@
 package club.heiqi.qz_miner.chain.execution;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -10,6 +8,7 @@ import java.util.function.Supplier;
 
 import club.heiqi.qz_miner.Config;
 import club.heiqi.qz_miner.MyMod;
+import club.heiqi.qz_miner.chain.ChainPlayerOrder;
 import club.heiqi.qz_miner.chain.eventbus.ChainEventBus;
 import club.heiqi.qz_miner.chain.eventbus.ChainTickSource;
 import club.heiqi.qz_miner.chain.eventbus.event.ExecutionAdvanced;
@@ -802,34 +801,9 @@ public class ChainExecutionEventBridge {
     /** 按 UUID 稳定排序并从上次服务玩家的后继起步，保证跨 Tick 的确定性轮转。 */
     static List<ChainExecutionContext> roundRobinSnapshot(
             java.util.Collection<ChainExecutionContext> contexts, UUID afterPlayer) {
-        List<ChainExecutionContext> ordered = new ArrayList<ChainExecutionContext>();
-        if (contexts != null) {
-            ordered.addAll(contexts);
-        }
-        Collections.sort(ordered, new Comparator<ChainExecutionContext>() {
-            @Override
-            public int compare(ChainExecutionContext left, ChainExecutionContext right) {
-                return left.getPlayerUUID().compareTo(right.getPlayerUUID());
-            }
-        });
-        if (afterPlayer == null || ordered.size() < 2) {
-            return ordered;
-        }
-        int split = 0;
-        while (split < ordered.size()
-                && ordered.get(split).getPlayerUUID().compareTo(afterPlayer) <= 0) {
-            split++;
-        }
-        if (split == 0 || split == ordered.size()) {
-            if (split == ordered.size()) {
-                return ordered;
-            }
-            return ordered;
-        }
-        List<ChainExecutionContext> rotated = new ArrayList<ChainExecutionContext>(ordered.size());
-        rotated.addAll(ordered.subList(split, ordered.size()));
-        rotated.addAll(ordered.subList(0, split));
-        return rotated;
+        List<ChainExecutionContext> ordered = contexts == null ? new ArrayList<>() : new ArrayList<>(contexts);
+        ChainPlayerOrder.startAfter(ordered, ChainExecutionContext::getPlayerUUID, afterPlayer);
+        return ordered;
     }
 
     /**
