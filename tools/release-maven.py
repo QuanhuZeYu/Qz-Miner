@@ -25,9 +25,10 @@ MODULES = {
 }
 
 
-def releases(properties, family):
+def releases(properties, family, overrides):
     text = properties.read_text(encoding='utf-8')
     values = dict(re.findall(r'^\s*([^#!\s=:]+)\s*[=:]\s*(\S+)', text, re.M))
+    values.update(overrides)
     fallback = values.get('uilibVersion') if family == 'uilib' else None
     for key, repo, component, module, classifier in MODULES[family]:
         version = values.get(key, fallback)
@@ -89,9 +90,12 @@ def restore(cache, family, coordinates, offline, dry_run):
     if dry_run:
         return repository
     if target.exists():
-        receipt = json.loads((target / 'complete.json').read_text(encoding='utf-8'))
-        if receipt['recipe'] != recipe or not receipt['files'] or inventory(repository) != receipt['files']:
-            raise ValueError(f'发行基线已变化，请检查 {target}')
+        try:
+            receipt = json.loads((target / 'complete.json').read_text(encoding='utf-8'))
+            if receipt['recipe'] != recipe or not receipt['files'] or inventory(repository) != receipt['files']:
+                raise ValueError('清单或文件摘要不匹配')
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise ValueError(f'发行基线不完整：{target}（{error}）。请移开这个目录并联网重试，或指定完整 Maven 仓库') from error
         return repository
     if offline:
         names = ', '.join(release['asset'] for release in coordinates)
@@ -132,8 +136,15 @@ def main():
     parser.add_argument('cache', type=Path)
     parser.add_argument('--offline', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--core-version')
+    parser.add_argument('--platform-version')
+    parser.add_argument('--host-version')
     args = parser.parse_args()
-    selected = list(releases(args.properties, args.family))
+    if args.platform_version and args.family != 'uilib':
+        parser.error('Platform 版本只适用于 UILib')
+    overrides = {args.family + part + 'Version': value for part, value in (
+        ('Core', args.core_version), ('Platform', args.platform_version), ('Host', args.host_version)) if value}
+    selected = list(releases(args.properties, args.family, overrides))
     if selected:
         print(restore(args.cache.resolve(), args.family, selected, args.offline, args.dry_run))
 
