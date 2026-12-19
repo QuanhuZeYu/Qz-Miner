@@ -14,6 +14,7 @@ import club.heiqi.qz_miner.chain.selection.CuboidBounds;
 import club.heiqi.qz_miner.chain.state.ChainSession;
 import net.minecraft.block.Block;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.world.ChunkCoordIntPair;
 import net.minecraft.world.ChunkPosition;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldServer;
@@ -21,6 +22,7 @@ import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.EmptyChunk;
 import net.minecraft.world.chunk.IChunkProvider;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+import net.minecraft.world.gen.ChunkProviderServer;
 
 /** 任务拥有的小窗事实视图；provider、现存 TE 与依赖世界的 Mod 规则只在主线程准备。 */
 final class LoadedPlanningWorldView implements RuleReadContext {
@@ -80,27 +82,46 @@ final class LoadedPlanningWorldView implements RuleReadContext {
             minY = (int) Math.max(0L, (long) origin.getY() - radius);
             maxY = (int) Math.min(world.getHeight() - 1L, (long) origin.getY() + radius);
         }
-        Map<Long, Chunk> loaded = new HashMap<Long, Chunk>();
-        if (world instanceof WorldServer) {
-            for (Chunk chunk : ((WorldServer) world).theChunkProviderServer.loadedChunks) {
-                if (containsChunk(chunk.xPosition, chunk.zPosition)) {
-                    loaded.put(key(chunk.xPosition, chunk.zPosition), chunk);
+        serverChunks = world instanceof WorldServer
+                ? collectLoadedChunks(((WorldServer) world).theChunkProviderServer)
+                : Collections.emptyMap();
+    }
+
+    /** 主线程只查已加载表。小范围按坐标索引，大范围以维度内现有区块数为上限。 */
+    private Map<Long, Chunk> collectLoadedChunks(ChunkProviderServer provider) {
+        int firstX = minX >> 4;
+        int lastX = maxX >> 4;
+        int firstZ = minZ >> 4;
+        int lastZ = maxZ >> 4;
+        long candidates = (lastX - firstX + 1L) * (lastZ - firstZ + 1L);
+        Map<Long, Chunk> loaded = new HashMap<>();
+        if (candidates < provider.loadedChunks.size()) {
+            for (int x = firstX; x <= lastX; x++) {
+                for (int z = firstZ; z <= lastZ; z++) {
+                    long key = ChunkCoordIntPair.chunkXZ2Int(x, z);
+                    Chunk chunk = (Chunk) provider.loadedChunkHashMap.getValueByKey(key);
+                    if (chunk != null && !(chunk instanceof EmptyChunk)) {
+                        loaded.put(key, chunk);
+                    }
+                }
+            }
+        } else {
+            for (Chunk chunk : provider.loadedChunks) {
+                if (chunk.xPosition >= firstX && chunk.xPosition <= lastX
+                        && chunk.zPosition >= firstZ && chunk.zPosition <= lastZ && !(chunk instanceof EmptyChunk)) {
+                    loaded.put(ChunkCoordIntPair.chunkXZ2Int(chunk.xPosition, chunk.zPosition), chunk);
                 }
             }
         }
-        serverChunks = Collections.unmodifiableMap(loaded);
+        return Collections.unmodifiableMap(loaded);
     }
 
     private static int clamp(long coordinate) {
         return (int) Math.max(-30000000L, Math.min(29999999L, coordinate));
     }
 
-    private static long key(int x, int z) {
-        return (long) x << 32 ^ z & 0xffffffffL;
-    }
-
-    private boolean containsChunk(int x, int z) {
-        return x >= minX >> 4 && x <= maxX >> 4 && z >= minZ >> 4 && z <= maxZ >> 4;
+    private static long chunkKey(ChainTarget target) {
+        return ChunkCoordIntPair.chunkXZ2Int(target.getX() >> 4, target.getZ() >> 4);
     }
 
     private boolean contains(ChainTarget target) {
@@ -168,7 +189,7 @@ final class LoadedPlanningWorldView implements RuleReadContext {
         }
         Fact requested = new Fact(target);
         facts.put(target, requested);
-        if (!resolveOnMain && !serverChunks.containsKey(key(target.getX() >> 4, target.getZ() >> 4))) {
+        if (!resolveOnMain && !serverChunks.containsKey(chunkKey(target))) {
             // 服务端启动时的已加载表已能证明缺失，不为 missing 候选额外等待主线程。
             requested.read = BlockRead.UNAVAILABLE;
         } else {
@@ -263,7 +284,7 @@ final class LoadedPlanningWorldView implements RuleReadContext {
     }
 
     private Chunk loadedChunk(World owner, ChainTarget target) {
-        Long chunkKey = key(target.getX() >> 4, target.getZ() >> 4);
+        Long chunkKey = chunkKey(target);
         if (!resolveOnMain) {
             return serverChunks.get(chunkKey);
         }
@@ -275,7 +296,7 @@ final class LoadedPlanningWorldView implements RuleReadContext {
             if (chunk == null) {
                 int chunkX = target.getX() >> 4;
                 int chunkZ = target.getZ() >> 4;
-                // client provider 只查已有表；server 始终使用启动时的 loadedChunks，绝不按需加载。
+                // 客户端按需查询已有表，服务端使用任务启动时的已加载区块索引。
                 IChunkProvider provider = owner.getChunkProvider();
                 if (provider.chunkExists(chunkX, chunkZ)) {
                     Chunk existing = provider.provideChunk(chunkX, chunkZ);
