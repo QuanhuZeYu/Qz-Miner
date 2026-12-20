@@ -33,6 +33,7 @@ public class ChainDropCollector {
     private static final long DROP_RELEASE_RETRY_INTERVAL_TICKS = 100L;
 
     private UUID lastServedPlayer;
+    private long deliveryTick;
 
     public ChainDropCollector() {
         MinecraftForge.EVENT_BUS.register(this);
@@ -62,6 +63,10 @@ public class ChainDropCollector {
             return;
         }
 
+        if (seedArmed) {
+            // 起点先同步掉落，下一次 START 才处理破坏事件。提前发放会让空手玩家拾取后被判换手。
+            playerState.deferDropReleaseUntil(deliveryTick + 1L);
+        }
         ChainPlayerDropBuffer dropBuffer = playerState.getDropBuffer();
         // 验床会请求重生点附近的区块，每批首次收集时记录一次，实际降级时再查现场。
         if (dropBuffer.isEmpty()) {
@@ -82,18 +87,20 @@ public class ChainDropCollector {
 
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
-        if (event.phase != TickEvent.Phase.END
-            || MyMod.chainStateService == null
-            || MyMod.playerManager == null) {
+        if (event.phase == TickEvent.Phase.START) {
+            // 以事件队列处理前的 START 为交付周期边界。原版计数器在 START 回调结束后才自增。
+            deliveryTick++;
+            return;
+        }
+        if (MyMod.chainStateService == null || MyMod.playerManager == null) {
             return;
         }
 
-        long serverTick = Math.max(0L, ChainTickSource.currentServerTick());
         List<ChainPlayerState> ready = null;
         for (ChainPlayerState state : MyMod.chainStateService.getPlayerStates()) {
             if (state.getDropBuffer().isEmpty()) {
                 MyMod.chainStateService.removeDeliveredDropOwner(state);
-            } else if (readyToRelease(state, serverTick)) {
+            } else if (readyToRelease(state, deliveryTick)) {
                 if (ready == null) {
                     ready = new ArrayList<>();
                 }
@@ -109,10 +116,10 @@ public class ChainDropCollector {
         for (ChainPlayerState state : ready) {
             // 前一名玩家的 Forge 回调可能让下一名玩家重连或重新开始挖掘。
             if (MyMod.chainStateService.getPlayerState(state.getPlayerUUID()) != state
-                || state.getDropBuffer().isEmpty() || !readyToRelease(state, serverTick)) {
+                || state.getDropBuffer().isEmpty() || !readyToRelease(state, deliveryTick)) {
                 continue;
             }
-            releaseDrops(state, helper, serverTick);
+            releaseDrops(state, helper, deliveryTick);
             lastServedPlayer = state.getPlayerUUID();
             // 整个服务端窗口至少尝试一栈。预算耗尽后，下个 tick 从后继玩家开始。
             if (!helper.hasTimeLeft()) {

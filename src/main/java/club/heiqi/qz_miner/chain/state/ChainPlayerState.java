@@ -455,7 +455,8 @@ public class ChainPlayerState extends AbstractChainModeState {
     }
 
     public void deferDropReleaseUntil(long serverTick) {
-        nextDropReleaseTick = serverTick;
+        // 新起点等待规划时，保留先前交付失败设置的更晚重试时间。
+        nextDropReleaseTick = Math.max(nextDropReleaseTick, serverTick);
     }
 
     /** 仅含维度、坐标与方向纯值的一次性左键命中快照。 */
