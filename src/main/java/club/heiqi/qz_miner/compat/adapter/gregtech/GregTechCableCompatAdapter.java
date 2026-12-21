@@ -253,12 +253,17 @@ public final class GregTechCableCompatAdapter implements CableCompatAdapter {
             List<String> missing = new ArrayList<String>();
             try {
                 Class<?> api = resolver.resolve("gregtech.api.GregTechAPI");
+                // 早期 GT 的入口和线缆类一并采用旧命名，仍须通过以下完整成员核对。
+                boolean classic = api == null;
+                if (classic) api = resolver.resolve("gregtech.api.GregTech_API");
                 if (api == null) return finish(p, "NO_GT", missing, null);
                 p.metaTileType = requiredType(resolver, "gregtech.api.interfaces.metatileentity.IMetaTileEntity", missing);
                 p.gregTechTileType = requiredType(resolver, "gregtech.api.interfaces.tileentity.IGregTechTileEntity", missing);
                 p.basePipeType = requiredType(resolver, "gregtech.api.metatileentity.BaseMetaPipeEntity", missing);
                 Class<?> metaPipeType = requiredType(resolver, "gregtech.api.metatileentity.MetaPipeEntity", missing);
-                p.cableType = requiredType(resolver, "gregtech.api.metatileentity.implementations.MTECable", missing);
+                String cableClass = classic ? "gregtech.api.metatileentity.implementations.GT_MetaPipeEntity_Cable"
+                    : "gregtech.api.metatileentity.implementations.MTECable";
+                p.cableType = requiredType(resolver, cableClass, missing);
                 if (!missing.isEmpty()) return finish(p, "GT_REFLECTION_DEGRADED", missing, diagnostic);
                 p.getMetaTileId = method(p.gregTechTileType, "getMetaTileID");
                 p.setMetaTileId = method(p.gregTechTileType, "setMetaTileID", short.class);

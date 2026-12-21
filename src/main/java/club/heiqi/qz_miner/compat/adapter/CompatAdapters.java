@@ -23,6 +23,9 @@ import net.minecraft.world.World;
  */
 public final class CompatAdapters {
 
+    private static final String CLASSIC_GT_ORE_TILE = "gregtech.common.blocks.GT_TileEntity_Ores";
+    private static final String CLASSIC_BW_MATERIAL = "com.github.bartimaeusnek.bartworks.system.material.";
+
     private static final CableCompatAdapter CABLE_ADAPTER = createCableAdapter();
     private static final MinesweeperCompatAdapter MINESWEEPER_ADAPTER = createMinesweeperAdapter();
     private static final List<OreCompatAdapter> ORE_ADAPTERS = createOreAdapters();
@@ -341,7 +344,6 @@ public final class CompatAdapters {
 
     private static CableCompatAdapter createCableAdapter() {
         if (ClassNameCompatSupport.isClassPresent("gregtech.api.interfaces.tileentity.IGregTechTileEntity")
-            && ClassNameCompatSupport.isClassPresent("gregtech.api.metatileentity.implementations.MTECable")
             && ClassNameCompatSupport.isClassPresent("gregtech.api.metatileentity.BaseMetaPipeEntity")) {
             return new GregTechCableCompatAdapter();
         }
@@ -361,6 +363,15 @@ public final class CompatAdapters {
 
     private static List<OreCompatAdapter> createOreAdapters() {
         List<OreCompatAdapter> adapters = new ArrayList<OreCompatAdapter>();
+        if (ClassNameCompatSupport.isClassPresent(CLASSIC_GT_ORE_TILE)) {
+            addOreAdapterIfAvailable(adapters, new NamedClassOreCompatAdapter(
+                "gregtech.common.blocks.GT_Block_Ores_Abstract", CLASSIC_GT_ORE_TILE));
+        }
+        // 独立 BartWorks 的小矿方块和实体分别继承普通矿的对应类型。
+        if (ClassNameCompatSupport.isClassPresent(CLASSIC_BW_MATERIAL + "BW_MetaGeneratedOreTE")) {
+            addOreAdapterIfAvailable(adapters, new NamedClassOreCompatAdapter(
+                CLASSIC_BW_MATERIAL + "BW_MetaGenerated_Ores", CLASSIC_BW_MATERIAL + "BW_MetaGeneratedOreTE"));
+        }
         addOreAdapterIfAvailable(adapters, new NamedClassOreCompatAdapter("gregtech.common.blocks.BlockOresAbstract", "gregtech.common.blocks.TileEntityOres"));
         // GTNH 2.9 矿石重构（GT5-Unofficial commit 20931d3b, 2025-10）后：
         // 新世界矿石方块改用 GTBlockOre（继承 GTGenericBlock，无 TileEntity，meta+OreInfo 编码）；
@@ -390,6 +401,11 @@ public final class CompatAdapters {
     private static List<TileIdentityCompatAdapter> createTileIdentityAdapters() {
         List<TileIdentityCompatAdapter> adapters = new ArrayList<TileIdentityCompatAdapter>();
         addTileIdentityAdapterIfAvailable(adapters, new ReflectiveGregTechTileIdentityCompatAdapter());
+        // 早期大矿共享方块和实体类，只有实体的 mMetaData 能区分相邻矿种。
+        addTileIdentityAdapterIfAvailable(adapters, new ReflectiveFieldTileIdentityCompatAdapter(
+            CLASSIC_GT_ORE_TILE, "mMetaData"));
+        addTileIdentityAdapterIfAvailable(adapters, new ReflectiveFieldTileIdentityCompatAdapter(
+            CLASSIC_BW_MATERIAL + "BW_MetaGenerated_Block_TE", "mMetaData"));
         addTileIdentityAdapterIfAvailable(adapters, new ReflectiveFieldTileIdentityCompatAdapter("gregtech.common.blocks.TileEntityOres", "mMetaData"));
         addTileIdentityAdapterIfAvailable(adapters, new ReflectiveFieldTileIdentityCompatAdapter("bartworks.system.material.TileEntityMetaGeneratedBlock", "mMetaData"));
         return Collections.unmodifiableList(adapters);

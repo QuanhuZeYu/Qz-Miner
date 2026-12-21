@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8.5-GTNH",
+  "mixinextras": {
+    "minVersion": "0.3.5"
+  },
+  "package": "club.heiqi.qz_miner.mixins.late",
+  "plugin": "club.heiqi.qz_miner.mixins.QzMinerMixinPlugin",
+  "refmap": "mixins.qz_miner.refmap.json",
+  "target": "@env(DEFAULT)",
+  "compatibilityLevel": "JAVA_8"
+}

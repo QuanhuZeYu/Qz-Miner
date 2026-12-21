@@ -76,6 +76,10 @@ public final class QzMinerMixinPlugin implements IMixinConfigPlugin {
         targets.put("club.heiqi.qz_miner.mixins.MixinGTOreAdapter", new TargetCapability("gregtech.common.ores.GTOreAdapter", "getBigOreDrops", adapterDescriptor, "getOreDrops", oreDropsDescriptor, "gregtech/common/ores/OreInfo", "isNatural", "Z", 4));
         targets.put("club.heiqi.qz_miner.mixins.MixinBWOreAdapter", new TargetCapability("gregtech.common.ores.BWOreAdapter", "getBigOreDrops", adapterDescriptor, "getOreDrops", oreDropsDescriptor, "gregtech/common/ores/OreInfo", "isNatural", "Z", 4));
         targets.put("club.heiqi.qz_miner.mixins.MixinGTPPOreAdapter", new TargetCapability("gregtech.common.ores.GTPPOreAdapter", "getBigOreDrops", adapterDescriptor, null, null, null, 4));
+        // 粗矿引入前，普通矿直接返还原方块，只有小矿读取自然标记。方法内的 3 是随机掉落参数。
+        targets.put("club.heiqi.qz_miner.mixins.late.MixinGTSmallOreClassic", capability(
+            "gregtech.common.blocks.GT_TileEntity_Ores", "getDrops", "(Lnet/minecraft/block/Block;I)Ljava/util/ArrayList;",
+            "gregtech/common/blocks/GT_TileEntity_Ores", "mNatural", "Z"));
         targets.put("club.heiqi.qz_miner.mixins.MixinTileEntityOresLegacy", new TargetCapability("gregtech.common.blocks.TileEntityOres", "getDrops", "(Lnet/minecraft/block/Block;I)Ljava/util/ArrayList;", "gregtech/common/blocks/TileEntityOres", "mNatural", "Z", 2));
         targets.put("club.heiqi.qz_miner.mixins.MixinBWTileEntityMetaGeneratedOreLegacy", new TargetCapability("bartworks.system.material.BWTileEntityMetaGeneratedOre", "getDrops", "(I)Ljava/util/ArrayList;", "bartworks/system/material/BWTileEntityMetaGeneratedOre", "mNatural", "Z", 1));
         targets.put("club.heiqi.qz_miner.mixins.MixinBlockBaseOreLegacy", new TargetCapability("gtPlusPlus.core.block.base.BlockBaseOre", "getDrops", "(Lnet/minecraft/world/World;IIIII)Ljava/util/ArrayList;", null, null, null, 6));
@@ -183,6 +187,9 @@ public final class QzMinerMixinPlugin implements IMixinConfigPlugin {
     private static byte[] getClassBytes(String className) {
         if (Launch.classLoader == null) return null;
         try {
+            // 早期 RFB 会缓存 getClassBytes 的未命中，后续追加普通模组 JAR 也不会失效。
+            // 先查资源，避免能力探测阻止宿主稍后加载自己的类。
+            if (Launch.classLoader.getResource(className.replace('.', '/') + ".class") == null) return null;
             return Launch.classLoader.getClassBytes(className);
         } catch (IOException | LinkageError | SecurityException ignored) {
             return null;
