@@ -46,7 +46,8 @@ public final class MinerHudAppearance extends SceneAppearance {
         SceneNode badge = panel(status, .4f, () -> colors.get().background).bind(MinerHudEntrance.enter(context, MinerHudEntrance.STATUS,
                 () -> 0f, () -> colors.get().textStyle.logicalEm * .4f));
         body.add(badge);
-        SceneNode details = panel(rows(model), .65f)
+        // 仅明细底板轻微透景，文字和表盘刻度保持完整对比度。
+        SceneNode details = panel(rows(model), .65f, () -> SceneMotion.alpha(colors.get().surface, .97f))
                 .bind(MinerHudEntrance.enter(context, MinerHudEntrance.DETAILS,
                         () -> 0f, () -> colors.get().textStyle.logicalEm * .5f))
                 .bind(SceneMotion.presence(() -> (editing || model.expanded.get()) && !model.rows.get().isEmpty(),
@@ -66,9 +67,6 @@ public final class MinerHudAppearance extends SceneAppearance {
             return pair;
         }));
         return values;
-    }
-    SceneNode panel(SceneNode content, float padding) {
-        return panel(content, padding, () -> colors.get().surface);
     }
     SceneNode panel(SceneNode content, float padding, ReadableSignal<Integer> background) {
         return card(content, background)
