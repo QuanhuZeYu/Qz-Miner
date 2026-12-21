@@ -1,5 +1,7 @@
 package club.heiqi.qz_miner.compat.adapter;
 
+import java.util.function.BiConsumer;
+
 /**
  * 按类名探测可选模组类的工具。
  */
@@ -33,15 +35,33 @@ public final class ClassNameCompatSupport {
      * @return 解析到的 Class
      */
     public static Class<?> resolveClass(String className) {
+        return resolveClass(className, null);
+    }
+
+    /** 可选类缺席属于正常情况。仅向关心诊断的调用方报告已有类无法链接或访问。 */
+    static Class<?> resolveClass(String className, BiConsumer<String, Throwable> onFailure) {
         if (className == null || className.isEmpty()) {
             return null;
         }
 
+        Throwable problem;
         try {
             return Class.forName(className, false, ClassNameCompatSupport.class.getClassLoader());
-        } catch (ClassNotFoundException | LinkageError | SecurityException ignored) {
-            return null;
+        } catch (ClassNotFoundException missing) {
+            // LaunchWrapper 也会把字节码转换失败包装成 ClassNotFoundException。
+            if (onFailure == null) return null;
+            try {
+                ClassLoader loader = ClassNameCompatSupport.class.getClassLoader();
+                if (loader.getResource(className.replace('.', '/') + ".class") == null) return null;
+                problem = missing;
+            } catch (LinkageError | SecurityException unavailable) {
+                problem = unavailable;
+            }
+        } catch (LinkageError | SecurityException unavailable) {
+            problem = unavailable;
         }
+        if (onFailure != null) onFailure.accept(className, problem);
+        return null;
     }
 
     /**

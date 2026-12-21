@@ -19,14 +19,12 @@ public final class NamedClassOreCompatAdapter implements OreCompatAdapter {
      * @param tileEntityClassName 矿石 TileEntity 类名
      */
     public NamedClassOreCompatAdapter(String blockClassName, String tileEntityClassName) {
-        this.blockType = ClassNameCompatSupport.resolveClass(blockClassName);
-        this.tileEntityType = ClassNameCompatSupport.resolveClass(tileEntityClassName);
-        // 两类都解析失败时记录 warn，标明该矿石能力已降级。
-        if (this.blockType == null && this.tileEntityType == null) {
-            MyMod.LOG.warn(
-                "[Compat][Ore] Ore adapter degraded - both classes unresolved: block={}, tile={}",
-                blockClassName, tileEntityClassName);
-        }
+        this.blockType = ClassNameCompatSupport.resolveClass(blockClassName, NamedClassOreCompatAdapter::unavailable);
+        this.tileEntityType = ClassNameCompatSupport.resolveClass(tileEntityClassName, NamedClassOreCompatAdapter::unavailable);
+    }
+
+    private static void unavailable(String className, Throwable cause) {
+        MyMod.LOG.warn("[Compat][Ore] 无法加载矿石类型 " + className, cause);
     }
 
     @Override
