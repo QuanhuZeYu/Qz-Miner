@@ -22,7 +22,9 @@ GTNH 玩家请按整合包版本选择 [矿工组合包](https://github.com/Quan
 
 ## 从源码构建
 
-保留完整 Git 历史和标签。GTNH 编译基线为 `2.9.0`，游戏包使用 Java 8 字节码。[gradle.properties](gradle.properties) 分别锁定 UILib 的 Core、Platform 和 Minecraft 宿主版本。
+保留完整 Git 历史和标签。默认按 GTNH `2.9.3` 编译，游戏包使用 Java 8 字节码。复核旧版开发依赖时，可给 Gradle 传入 `-PgtnhVersion=2.9.0` 等完整版本号。运行时同一份 Miner JAR 按宿主能力选择适配，无需为不同整合包重新编译。
+
+[gradle.properties](gradle.properties) 分别锁定 UILib 的 Core、Platform 和 Minecraft 宿主版本。
 
 - 使用 Git 开发坐标时，运行 `node tools/uilib-baseline.mjs --repository build/ci/baseline-maven`。将输出的 `QZ_BASELINE_REPOSITORY` 值传给 Gradle 的 `-PuilibRepository=<URI>`。
 - 使用发行坐标时，运行 `python3 -X utf8 tools/release-maven.py uilib gradle.properties build/qz/releases`。把输出目录转为 `file:` URI 后传给相同参数。

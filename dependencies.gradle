@@ -49,12 +49,12 @@ configurations.configureEach { configuration ->
     }
 }
 
+// 版本只选择开发依赖，实际矿石、线缆和工具能力由同一份 JAR 在宿主中探测。
+def targetGtnhVersion = providers.gradleProperty("gtnhVersion").get()
+
 dependencies {
-    // GTNH 编译基线在此统一声明，与 Qz-UILib 对齐。
-    // 2.8.x 的跨基线编译实证需临时排除指向已废弃坐标 com.github.GTNewHorizons:CodeChickenLib 的
-    // 传递依赖（经 Thaumic_Exploration 引入）；该坐标只出现在 2.8.x 的依赖图里，故不写进本文件的生产配置。
     elytraModpackVersion {
-        setGtnhVersion("2.9.0")
+        setGtnhVersion(targetGtnhVersion)
     }
 
     devOnlyNonPublishable(project.elytraModpackVersion.gtnhdev("GT5-Unofficial"))
