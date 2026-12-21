@@ -270,6 +270,10 @@ public final class GregTechCableCompatAdapter implements CableCompatAdapter {
                 p.causeCableUpdate = method(api, "causeCableUpdate", World.class, int.class, int.class, int.class);
                 p.issueTextureUpdate = method(p.gregTechTileType, "issueTextureUpdate");
                 p.issueTileUpdate = method(p.gregTechTileType, "issueTileUpdate");
+                if (p.issueTileUpdate == null) {
+                    // 旧版管道在下一次 tick 根据 issueClientUpdate 的标记发送完整实体数据。
+                    p.issueTileUpdate = method(p.gregTechTileType, "issueClientUpdate");
+                }
                 p.baseConnections = field(p.basePipeType, "mConnections");
                 p.cableConnections = field(metaPipeType, "mConnections");
                 p.material = field(p.cableType, "mMaterial");
@@ -313,7 +317,7 @@ public final class GregTechCableCompatAdapter implements CableCompatAdapter {
             addMissing(missing, p.setBaseMetaTileEntity, "method:IMetaTileEntity#setBaseMetaTileEntity(IGregTechTileEntity)");
             addMissing(missing, p.causeCableUpdate, "method:GregTechAPI#causeCableUpdate(World,int,int,int)");
             addMissing(missing, p.issueTextureUpdate, "method:IGregTechTileEntity#issueTextureUpdate()");
-            addMissing(missing, p.issueTileUpdate, "method:IGregTechTileEntity#issueTileUpdate()");
+            addMissing(missing, p.issueTileUpdate, "method:IGregTechTileEntity#issueTileUpdate()|issueClientUpdate()");
             addMissing(missing, p.baseConnections, "field:BaseMetaPipeEntity#mConnections");
             addMissing(missing, p.cableConnections, "field:MetaPipeEntity#mConnections");
             addMissing(missing, p.material, "field:MTECable#mMaterial");

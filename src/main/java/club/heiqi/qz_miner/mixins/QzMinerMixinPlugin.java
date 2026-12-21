@@ -20,6 +20,7 @@ import org.spongepowered.asm.lib.Opcodes;
 import org.spongepowered.asm.lib.tree.MethodNode;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
 import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
+import org.spongepowered.asm.util.Bytecode;
 
 /**
  * Qz Miner Mixin 条件加载插件。
@@ -133,26 +134,32 @@ public final class QzMinerMixinPlugin implements IMixinConfigPlugin {
         return false;
     }
 
-    /** 精确识别上游对指定 fortune 参数执行三级夹断的字节码形状。 */
+    /** @ModifyConstant 只改第一个整数 3，必须确认它就是时运参数的比较阈值。 */
     private static boolean hasFortuneClamp(MethodNode method, int fortuneLocal) {
         if (fortuneLocal < 0) return true;
-        AbstractInsnNode[] instructions = method.instructions.toArray();
-        for (int i = 0; i < instructions.length; i++) {
-            AbstractInsnNode first = instructions[i];
-            if (!(first instanceof VarInsnNode) || first.getOpcode() != Opcodes.ILOAD
-                || ((VarInsnNode) first).var != fortuneLocal) continue;
-            AbstractInsnNode constant = nextCodeInstruction(first);
-            AbstractInsnNode jump = nextCodeInstruction(constant);
-            AbstractInsnNode replacement = nextCodeInstruction(jump);
-            AbstractInsnNode store = nextCodeInstruction(replacement);
-            if (constant != null && constant.getOpcode() == Opcodes.ICONST_3
-                && jump instanceof JumpInsnNode && jump.getOpcode() == Opcodes.IF_ICMPLE
-                && replacement != null && replacement.getOpcode() == Opcodes.ICONST_3
-                && store instanceof VarInsnNode && store.getOpcode() == Opcodes.ISTORE
-                && ((VarInsnNode) store).var == fortuneLocal
-                && isClampExit((JumpInsnNode) jump, store)) return true;
+        AbstractInsnNode previous = null;
+        for (AbstractInsnNode instruction = method.instructions.getFirst(); instruction != null;
+            instruction = instruction.getNext()) {
+            if (instruction.getOpcode() < 0) continue;
+            if (Bytecode.isConstant(instruction) && Integer.valueOf(3).equals(Bytecode.getConstant(instruction))) {
+                return isFortuneClamp(previous, instruction, fortuneLocal);
+            }
+            previous = instruction;
         }
         return false;
+    }
+
+    private static boolean isFortuneClamp(AbstractInsnNode load, AbstractInsnNode threshold, int fortuneLocal) {
+        if (!(load instanceof VarInsnNode) || load.getOpcode() != Opcodes.ILOAD
+            || ((VarInsnNode) load).var != fortuneLocal) return false;
+        AbstractInsnNode jump = nextCodeInstruction(threshold);
+        AbstractInsnNode replacement = nextCodeInstruction(jump);
+        AbstractInsnNode store = nextCodeInstruction(replacement);
+        return jump instanceof JumpInsnNode && jump.getOpcode() == Opcodes.IF_ICMPLE
+            && replacement != null && replacement.getOpcode() == Opcodes.ICONST_3
+            && store instanceof VarInsnNode && store.getOpcode() == Opcodes.ISTORE
+            && ((VarInsnNode) store).var == fortuneLocal
+            && isClampExit((JumpInsnNode) jump, store);
     }
 
     private static AbstractInsnNode nextCodeInstruction(AbstractInsnNode instruction) {

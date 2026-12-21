@@ -41,13 +41,8 @@ public final class FortuneCompatHelper {
         }
     }
 
-    /**
-     * 根据配置决定是否保留原版的时运 3 级上限判断。
-     *
-     * @param original 原版判断结果
-     * @return 最终是否保留原版判断
-     */
-    public static boolean shouldKeepFortuneCapCheck(boolean original) {
-        return original && !Config.enableUnlimitedOreFortune;
+    /** 仅改变时运比较阈值，保留上游的时运参数、写回值和掉落算法。 */
+    public static int fortuneLimit(int original) {
+        return Config.enableUnlimitedOreFortune ? Integer.MAX_VALUE : original;
     }
 }
