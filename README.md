@@ -4,11 +4,11 @@
 
 ## 下载与安装
 
-**矿工 5.6.0-beta1** 支持 GTNH 2.6.0 至 2.9.3 的全部正式版。更换整合包版本时，沿用同一份矿工 JAR 即可。联机时请一起升级客户端和服务端，5.5.x 与 5.6.x 不能混用。
+**矿工 5.6.0-beta2** 支持 GTNH 2.6.0 至 2.9.3 的全部正式版。更换整合包版本时，沿用同一份矿工 JAR 即可。联机时请一起升级客户端和服务端，5.5.x 与 5.6.x 不能混用。
 
 **从矿工 5.5.x 升级**时，首次启动前请分别检查客户端和服务端的 `config/qz_miner.yaml`。若 `client:` 下有 `objectGroups:`，请将该项和整段列表剪切到单独的文本文件，保留 `hudEnabled:` 等其他设置。旧分组会阻止启动，需要的联动请在新版设置中重新创建。
 
-- [矿工 5.6.0-beta1 · Forge 1.7.10 游戏 JAR](https://github.com/QuanhuZeYu/Qz-Miner/releases/download/5.6.0-beta1/qz_miner-5.6.0-beta1.jar)
+- [矿工 5.6.0-beta2 · Forge 1.7.10 游戏 JAR](https://github.com/QuanhuZeYu/Qz-Miner/releases/download/5.6.0-beta2/qz_miner-5.6.0-beta2.jar)
 - [UILib 5.0.0-beta8 · Forge 1.7.10 完整 ZIP](https://github.com/QuanhuZeYu/Qz-UILib/releases/download/5.0.0-beta8/qz-uilib-minecraft-5.0.0-beta8-1.7.10.zip)
 - [Compat 1.0.0-beta5 · GTNH 配套 JAR](https://github.com/QuanhuZeYu/Qz-UILib-Compat/releases/download/1.0.0-beta5/qz_uilib_compat-1.0.0-beta5.jar)
 

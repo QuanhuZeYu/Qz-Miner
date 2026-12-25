@@ -56,7 +56,14 @@ public class ChainPlanner {
             return;
         }
 
+        // 范围工具为邻块另发 BreakEvent。它们属于同一次收获，不能替换起点。
+        if (MyMod.chainDropCollector != null && MyMod.chainDropCollector.isHarvesting(player)) {
+            return;
+        }
         final ChainPlayerState playerState = MyMod.chainStateService.getOrCreatePlayerState(player.getUniqueID());
+        long tick = ChainTickSource.currentServerTick();
+        // 上一次破坏可能被其他监听器取消，没有进入工具或掉落回调。
+        playerState.consumeSeedDropCaptureIfArmed(tick);
         if (!playerState.isChainKeyPressed() || playerState.isExecuting()
                 || !playerState.hasAcceptedTargetRules()) {
             return;
@@ -65,11 +72,12 @@ public class ChainPlanner {
             return;
         }
 
+        TargetPolicySnapshot targetPolicy = TargetPolicySnapshot.EMPTY;
         if (playerState.getSelectedSubMode() != ChainSubMode.AREA_CUBOID_CLEAR) {
-            TargetPolicySnapshot targetPolicy = playerState.getTargetPolicy().forSeed(
-                    playerState.getSelectedSubMode(), TargetPolicyBlockPredicate.registryName(event.block),
+            String registry = TargetPolicyBlockPredicate.registryName(event.block);
+            targetPolicy = playerState.getTargetPolicy().forSeed(playerState.getSelectedSubMode(), registry,
                     event.blockMetadata);
-            if (targetPolicy.isExcluded(TargetPolicyBlockPredicate.registryName(event.block), event.blockMetadata)) {
+            if (targetPolicy.isExcluded(registry, event.blockMetadata)) {
                 // 只停止自动任务；原版单块破坏与原版掉落继续，不能先 arm 掉落捕获。
                 return;
             }
@@ -94,17 +102,17 @@ public class ChainPlanner {
             }
             // BreakEvent 早于同步 removeBlock，先传递 event.block/meta，供后续 drain 保留破坏前种子身份。
             MiningToolSnapshot miningTools = MiningToolSnapshot.capture(player,
-                    playerState.getAcceptedMiningToolPolicy(), ChainTickSource.currentServerTick());
+                    playerState.getAcceptedMiningToolPolicy(), tick);
             if (miningTools == null) {
                 return;
             }
             MyMod.chainEventBus.publish(new BlockBreakObserved(
                     player.getUniqueID(), serverRoundId, 0,
-                    ChainTickSource.currentServerTick(), ChainTickSource.nowNanos(),
+                    tick, ChainTickSource.nowNanos(),
                     event.x, event.y, event.z, player.dimension, frozenFace,
                     event.block, event.blockMetadata, seedTileIdentity, miningTools));
-            // 起点 HarvestDropsEvent 在本 tick 同步发生，先 arm 一次同 tick 捕获，覆盖稍后规划登记前的窗口。
-            playerState.armSeedDropCapture(ChainTickSource.currentServerTick());
+            // 工具自行收获或 Forge 正常掉落都可能早于下一次规划登记。
+            playerState.armSeedDropCapture(tick, targetPolicy);
         }
     }
 

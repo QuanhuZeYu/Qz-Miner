@@ -24,7 +24,8 @@ public class QzMinerEarlyMixinLoader implements IEarlyMixinLoader, IFMLLoadingPl
 
     @Override
     public List<String> getMixins(Set<String> loadedCoreMods) {
-        return Arrays.asList("MixinNetHandlerPlayServer", "MixinServerConfigurationManager", "MixinTickEvent");
+        return Arrays.asList("MixinNetHandlerPlayServer", "MixinServerConfigurationManager", "MixinTickEvent",
+            "MixinItemInWorldManager");
     }
 
     @Override

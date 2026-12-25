@@ -10,6 +10,7 @@ import club.heiqi.qz_miner.chain.mode.ChainSubMode;
 import club.heiqi.qz_miner.chain.planner.TunnelDirectionSource;
 import club.heiqi.qz_miner.chain.selection.CuboidSelection;
 import club.heiqi.qz_miner.objectrule.TargetPolicy;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import club.heiqi.qz_miner.toolswap.MiningToolPolicy;
 
 /**
@@ -41,14 +42,8 @@ public class ChainPlayerState extends AbstractChainModeState {
     private volatile int dropReleaseConsecutiveFailures;
     private long nextDropReleaseTick;
 
-    /**
-     * 捕获原版起点方块掉落的一次性标志，独立于执行窗口与状态机阶段。
-     * BreakEvent 与 HarvestDropsEvent 在同 tick 同步发生，规划登记稍后经 drain 执行；
-     * 规划入口先 arm，collector 按同 tick 消费一次，使起点掉落进入玩家缓冲。
-     */
-    private volatile boolean seedDropCaptureArmed;
-
-    /** arm 时的服务端 tick 戳，配合 {@link #seedDropCaptureArmed} 做同 tick 戳校验防跨 tick 陈旧标志。 */
+    /** 首块同步收获早于规划登记，一次授权覆盖该次工具调用及其正常收获回调。 */
+    private volatile TargetPolicySnapshot seedDropPolicy;
     private volatile long seedArmTick;
 
     public ChainPlayerState(UUID playerUUID) {
@@ -69,7 +64,7 @@ public class ChainPlayerState extends AbstractChainModeState {
     void retireRuntimeState(String reason) {
         clearRuntimeState(reason);
         setChainKeyPressed(false);
-        seedDropCaptureArmed = false;
+        seedDropPolicy = null;
         clearTargetRules();
         resetAcceptedMiningToolPolicy();
         clearCuboidSelection();
@@ -392,35 +387,25 @@ public class ChainPlayerState extends AbstractChainModeState {
     }
 
 
-    /**
-     * Arm 起点方块掉落捕获一次性标志。
-     *
-     * <p>仅由 {@code ChainPlanner.onBlockBreak} 在 publish {@link club.heiqi.qz_miner.chain.eventbus.event.BlockBreakObserved}
-     * 后立即调用，记录 arm 时的服务端 tick 戳。collector 侧 {@link #consumeSeedDropCaptureIfArmed(long)}
-     * 在同 tick 戳消费一次即清零。</p>
-     *
-     * <p>该标志独立记录原版同步收获窗口，由收集器按同 tick 一次性消费。</p>
-     *
-     * @param currentServerTick arm 时的服务端 tick 计数
-     */
     public void armSeedDropCapture(long currentServerTick) {
-        this.seedDropCaptureArmed = true;
+        armSeedDropCapture(currentServerTick, TargetPolicySnapshot.EMPTY);
+    }
+
+    /** 保留起点已通过的策略，范围工具处理邻块时继续使用同一份排除规则。 */
+    public void armSeedDropCapture(long currentServerTick, TargetPolicySnapshot policy) {
+        this.seedDropPolicy = policy;
         this.seedArmTick = currentServerTick;
         MyMod.LOG.debug("[ChainState] Player {} seedDropCapture armed at tick {}", playerUUID, currentServerTick);
     }
 
-    /**
-     * 消费起点方块掉落捕获标志：仅当 armed 且 tick 戳相同才返回 true 并清零（一次性）。
-     *
-     * <p>由 {@code ChainDropCollector.onHarvestDrops} 调用；仅相同 tick 的首次消费清零，
-     * 延迟到后续 tick 的事件按过期标志处理。</p>
-     *
-     * @param currentServerTick 消费时的服务端 tick 计数
-     * @return 仅当 armed 且 tick 相同时返回 true 并清零；否则 false（不动状态）
-     */
+    public TargetPolicySnapshot getSeedDropPolicy(long currentServerTick) {
+        return seedArmTick == currentServerTick ? seedDropPolicy : null;
+    }
+
+    /** 仅在起点同 tick 消费一次。 */
     public boolean consumeSeedDropCaptureIfArmed(long currentServerTick) {
-        if (seedDropCaptureArmed && seedArmTick == currentServerTick) {
-            seedDropCaptureArmed = false;
+        if (getSeedDropPolicy(currentServerTick) != null) {
+            seedDropPolicy = null;
             MyMod.LOG.debug("[ChainState] Player {} seedDropCapture consumed at tick {}", playerUUID, currentServerTick);
             return true;
         }

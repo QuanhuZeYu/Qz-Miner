@@ -46,8 +46,8 @@ public class BlockHarvestActionExecutor implements ChainActionExecutor {
             if (!TargetPolicyBlockPredicate.allowsTarget(session.getTargetPolicy(), player.worldObj, target)) {
                 return false;
             }
-            boolean harvested = player.theItemInWorldManager
-                    .tryHarvestBlock(target.getX(), target.getY(), target.getZ());
+            boolean harvested = MyMod.chainDropCollector.captureDuringHarvest(player, session.getTargetPolicy(),
+                    () -> player.theItemInWorldManager.tryHarvestBlock(target.getX(), target.getY(), target.getZ()));
             if (harvested) {
                 HarvestExhaustionSettlement.settleAfterSuccessfulHarvest(player, exhaustionBefore);
             }

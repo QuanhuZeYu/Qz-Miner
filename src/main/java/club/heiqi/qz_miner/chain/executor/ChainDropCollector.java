@@ -3,24 +3,30 @@ package club.heiqi.qz_miner.chain.executor;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 
 import club.heiqi.qz_miner.MyMod;
 import club.heiqi.qz_miner.chain.ChainPlayerOrder;
 import club.heiqi.qz_miner.chain.eventbus.ChainTickSource;
+import club.heiqi.qz_miner.chain.planner.TargetPolicyBlockPredicate;
 import club.heiqi.qz_miner.chain.state.ChainExecutionStatus;
 import club.heiqi.qz_miner.chain.state.ChainPlayerDropBuffer;
 import club.heiqi.qz_miner.chain.state.ChainPlayerDropBuffer.Delivery;
 import club.heiqi.qz_miner.chain.state.ChainPlayerState;
+import club.heiqi.qz_miner.objectrule.TargetPolicySnapshot;
 import club.heiqi.qz_miner.parallel.ParallelTickStage;
 import club.heiqi.qz_miner.parallel.TickTimeBudget;
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.eventhandler.EventPriority;
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
 import cpw.mods.fml.common.gameevent.TickEvent;
+import net.minecraft.block.Block;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.item.ItemStack;
+import net.minecraft.world.World;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.common.util.FakePlayer;
 import net.minecraftforge.event.world.BlockEvent;
 
 /**
@@ -34,43 +40,115 @@ public class ChainDropCollector {
 
     private UUID lastServedPlayer;
     private long deliveryTick;
+    private EntityPlayerMP activeHarvester;
+    private TargetPolicySnapshot activePolicy;
 
     public ChainDropCollector() {
         MinecraftForge.EVENT_BUS.register(this);
         FMLCommonHandler.instance().bus().register(this);
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
-    public void onHarvestDrops(BlockEvent.HarvestDropsEvent event) {
-        if (!(event.harvester instanceof EntityPlayerMP) || MyMod.chainStateService == null) {
-            return;
+    public boolean isHarvesting(EntityPlayer player) {
+        return activeHarvester != null && activeHarvester == player;
+    }
+
+    /** 仅在服务端主线程的本次收获内接收工具产物。宿主回调可嵌套另一名玩家的收获。 */
+    boolean captureDuringHarvest(EntityPlayerMP player, TargetPolicySnapshot policy, BooleanSupplier harvest) {
+        EntityPlayerMP previous = activeHarvester;
+        TargetPolicySnapshot previousPolicy = activePolicy;
+        activeHarvester = player;
+        activePolicy = policy;
+        try {
+            return harvest.getAsBoolean();
+        } finally {
+            activeHarvester = previous;
+            activePolicy = previousPolicy;
+        }
+    }
+
+    /** 范围工具可能先处理邻块，最后才处理中心。工具放行时，首块仍由 Forge 结算。 */
+    public boolean startSeedBreak(EntityPlayerMP player, BooleanSupplier startBreak) {
+        ChainPlayerState state = MyMod.chainStateService.getPlayerState(player.getUniqueID());
+        if (state == null || state.isExecuting() || !state.isChainKeyPressed()) {
+            return startBreak.getAsBoolean();
+        }
+        long tick = ChainTickSource.currentServerTick();
+        // 被拒绝的起点也要标记工具调用范围，避免邻块重新启动连锁。此时策略为 null，不收掉落。
+        boolean handled = true;
+        try {
+            handled = captureDuringHarvest(player, state.getSeedDropPolicy(tick), startBreak);
+            return handled;
+        } finally {
+            if (handled) {
+                state.consumeSeedDropCaptureIfArmed(tick);
+            }
+        }
+    }
+
+    /** 工具已算好最终产物。仅在缓冲接收后才跳过工具原有的实体生成。 */
+    public boolean collectDirectDrop(EntityPlayerMP player, World world, Block block, int metadata, ItemStack drop) {
+        if (!isHarvesting(player) || drop == null || drop.stackSize <= 0) {
+            return false;
+        }
+        ChainPlayerDropBuffer buffer = beginCapture(player, world, block, metadata, true);
+        if (buffer == null) {
+            return false;
+        }
+        buffer.add(drop);
+        return true;
+    }
+
+    private ChainPlayerDropBuffer beginCapture(EntityPlayer player, World world, Block block, int metadata,
+            boolean hasDrops) {
+        if (!(player instanceof EntityPlayerMP) || player instanceof FakePlayer || player.worldObj != world
+            || MyMod.chainStateService == null) {
+            return null;
         }
 
-        ChainPlayerState playerState = MyMod.chainStateService.getPlayerState(event.harvester.getUniqueID());
+        ChainPlayerState playerState = MyMod.chainStateService.getPlayerState(player.getUniqueID());
         if (playerState == null) {
-            return;
+            return null;
         }
-        boolean executing = playerState.isExecuting();
-        // 起点方块掉落捕获：原版 tryHarvestBlock 同 tick 同步触发 HarvestDropsEvent 早于 collector 执行窗口，
-        // armed 一次后此处也收；consume 必须只调一次（一次性语义）。
-        boolean seedArmed = playerState.consumeSeedDropCaptureIfArmed(ChainTickSource.currentServerTick());
-        if (!executing && !seedArmed) {
-            return;
+        boolean seed;
+        if (isHarvesting(player)) {
+            // 范围工具自行破坏的邻块未经过执行器，按移除前的方块身份检查排除。
+            if (activePolicy == null || activePolicy.isExcluded(TargetPolicyBlockPredicate.registryName(block), metadata)) {
+                return null;
+            }
+            seed = !playerState.isExecuting();
+        } else {
+            seed = playerState.consumeSeedDropCaptureIfArmed(ChainTickSource.currentServerTick());
+            if (!seed && !playerState.isExecuting()) {
+                return null;
+            }
         }
-        // Forge 在此事件返回后才检查方块掉落规则。禁掉落和恢复快照时由原路径处理。
-        if (event.drops.isEmpty() || event.world.isRemote || event.world.restoringBlockSnapshots
-            || !event.world.getGameRules().getGameRuleBooleanValue("doTileDrops")) {
-            return;
+        if (!hasDrops || world.isRemote || world.restoringBlockSnapshots
+            || !world.getGameRules().getGameRuleBooleanValue("doTileDrops")) {
+            return null;
         }
 
-        if (seedArmed) {
+        if (seed) {
             // 起点先同步掉落，下一次 START 才处理破坏事件。提前发放会让空手玩家拾取后被判换手。
             playerState.deferDropReleaseUntil(deliveryTick + 1L);
         }
         ChainPlayerDropBuffer dropBuffer = playerState.getDropBuffer();
         // 验床会请求重生点附近的区块，每批首次收集时记录一次，实际降级时再查现场。
         if (dropBuffer.isEmpty()) {
-            ChainDropReleaseHelper.rememberRespawnOrWorldSpawn(event.harvester, dropBuffer);
+            try {
+                ChainDropReleaseHelper.rememberRespawnOrWorldSpawn(player, dropBuffer);
+            } catch (RuntimeException | LinkageError failure) {
+                MyMod.LOG.debug("[ChainDropCollector] 暂时无法记录玩家 {} 的重生点，交付时重试", player.getUniqueID(), failure);
+            }
+        }
+        return dropBuffer;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onHarvestDrops(BlockEvent.HarvestDropsEvent event) {
+        ChainPlayerDropBuffer dropBuffer = beginCapture(event.harvester, event.world, event.block,
+            event.blockMetadata, !event.drops.isEmpty());
+        if (dropBuffer == null) {
+            return;
         }
         // 普通收获按原始栈逐次抽取，合并后才抽取会改变概率。精准采集由 Forge 直接发放。
         if (event.isSilkTouching || event.dropChance >= 1.0F) {
